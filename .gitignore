@@ -1,0 +1,6 @@
+/target
+*.png
+*.tif
+*.tiff
+*.exr
+!examples/**/*.png

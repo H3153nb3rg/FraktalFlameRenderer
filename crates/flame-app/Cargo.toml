@@ -1,0 +1,14 @@
+[package]
+name = "flame-app"
+description = "Editor mit egui (ab Phase 3)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+flame-core.workspace = true
+
+[lints]
+workspace = true

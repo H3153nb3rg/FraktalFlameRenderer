@@ -1,0 +1,15 @@
+//! Kern des Fraktal-Flame-Renderers.
+//!
+//! Enthält das auflösungsunabhängige Szenenmodell, die Variationen und
+//! (ab Phase 0) den CPU-Referenz-Renderer. Alles hier ist bewusst frei von
+//! GPU- und UI-Abhängigkeiten, damit es überall gebaut und getestet werden kann.
+
+pub mod affine;
+pub mod point;
+pub mod scene;
+pub mod variation;
+
+pub use affine::Affine;
+pub use point::Point;
+pub use scene::{Scene, SceneError, Transform};
+pub use variation::{Variation, WeightedVariation};
