@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! flame-cli info   <datei>                 Szene prüfen und beschreiben
-//! flame-cli render <datei> -o bild.png     Szene rendern (CPU)
+//! flame-cli render <datei> -o bild.tif     Szene rendern (CPU), .tif oder .png
 //! ```
 //!
 //! `<datei>` ist eine Szene im eigenen JSON-Format oder eine flam3-Datei
@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 use flame_core::Scene;
-use flame_core::export::save_png16;
+use flame_core::export::{Format, save_image};
 use flame_core::import::flam3::{self, ImportReport};
 use flame_core::render::{RenderSettings, render};
 use flame_core::tonemap::tone_map;
@@ -34,7 +34,7 @@ enum Command {
         /// Szene (.json) oder flam3-Datei (.flame/.flam3).
         file: PathBuf,
     },
-    /// Szene rendern und als 16-Bit-PNG speichern.
+    /// Szene rendern und als 16-Bit-TIFF oder -PNG speichern.
     Render(RenderArgs),
 }
 
@@ -42,7 +42,7 @@ enum Command {
 struct RenderArgs {
     /// Szene (.json) oder flam3-Datei (.flame/.flam3).
     file: PathBuf,
-    /// Ausgabedatei (PNG, 16 Bit pro Kanal).
+    /// Ausgabedatei: .tif/.tiff (für den Druck) oder .png, je 16 Bit pro Kanal.
     #[arg(short, long)]
     output: PathBuf,
     /// Breite in Pixeln.
@@ -154,6 +154,8 @@ fn info(path: &Path) -> Result<(), String> {
 }
 
 fn render_command(args: &RenderArgs) -> Result<(), String> {
+    // Format früh prüfen, damit ein Tippfehler nicht erst nach dem Rendern auffällt.
+    Format::from_path(&args.output).map_err(|e| e.to_string())?;
     let mut all = load(&args.file)?;
     let count = all.len();
     if args.index >= count {
@@ -228,7 +230,7 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
     );
 
     let start = Instant::now();
-    save_png16(&image, &args.output, args.dpi).map_err(|e| e.to_string())?;
+    save_image(&image, &args.output, args.dpi).map_err(|e| e.to_string())?;
     println!(
         "  Gespeichert: {} ({:.2} s)",
         args.output.display(),

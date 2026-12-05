@@ -12,6 +12,7 @@ serde.workspace = true
 roxmltree.workspace = true
 rayon.workspace = true
 png.workspace = true
+tiff.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

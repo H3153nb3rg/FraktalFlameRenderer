@@ -1,20 +1,27 @@
-//! Bild speichern: 16-Bit-PNG.
+//! Bild speichern: 16-Bit-PNG oder 16-Bit-TIFF.
 //!
 //! 16 Bit pro Kanal (65 536 Stufen statt 256) vermeiden Streifen in weichen
-//! Verläufen, gerade bei großen Drucken. TIFF folgt später; PNG reicht, um
-//! den Renderer zu prüfen, und jedes Bildprogramm öffnet es.
+//! Verläufen, gerade bei großen Drucken. TIFF ist das übliche Format für den
+//! Druck; es wird mit LZW verlustfrei komprimiert, das können alle gängigen
+//! Programme lesen. PNG ist praktisch zum schnellen Ansehen.
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Seek, Write};
 use std::path::Path;
+
+use tiff::encoder::{Compression, Predictor, Rational, TiffEncoder, colortype};
+use tiff::tags::ResolutionUnit;
 
 use crate::tonemap::Image;
 
-/// Fehler beim Schreiben; `From` erlaubt den `?`-Operator für beide Arten.
+/// Fehler beim Schreiben; `From` erlaubt den `?`-Operator für alle Arten.
 #[derive(Debug)]
 pub enum ExportError {
     Io(std::io::Error),
     Png(png::EncodingError),
+    Tiff(tiff::TiffError),
+    /// Dateiendung, zu der es kein Format gibt.
+    UnknownFormat(String),
 }
 
 impl std::fmt::Display for ExportError {
@@ -22,6 +29,13 @@ impl std::fmt::Display for ExportError {
         match self {
             Self::Io(e) => write!(f, "Datei: {e}"),
             Self::Png(e) => write!(f, "PNG: {e}"),
+            Self::Tiff(e) => write!(f, "TIFF: {e}"),
+            Self::UnknownFormat(ext) => {
+                write!(
+                    f,
+                    "unbekanntes Bildformat „{ext}“ (möglich: .png, .tif, .tiff)"
+                )
+            }
         }
     }
 }
@@ -40,15 +54,60 @@ impl From<png::EncodingError> for ExportError {
     }
 }
 
-/// Speichert das Bild als 16-Bit-RGB-PNG. Mit `dpi` wird die Auflösung in die
-/// Datei geschrieben, damit Druckprogramme die richtige Größe vorschlagen.
-pub fn save_png16(image: &Image, path: &Path, dpi: Option<f64>) -> Result<(), ExportError> {
-    let file = BufWriter::new(File::create(path)?);
-    write_png16(image, file, dpi)
+impl From<tiff::TiffError> for ExportError {
+    fn from(e: tiff::TiffError) -> Self {
+        Self::Tiff(e)
+    }
 }
 
-/// Wie [`save_png16`], schreibt aber in einen beliebigen `Write`
-/// (z. B. einen `Vec<u8>` in Tests).
+/// Bildformat zum Speichern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Png,
+    Tiff,
+}
+
+impl Format {
+    /// Format aus der Dateiendung, ohne Rücksicht auf Groß-/Kleinschreibung.
+    pub fn from_path(path: &Path) -> Result<Self, ExportError> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "png" => Ok(Self::Png),
+            "tif" | "tiff" => Ok(Self::Tiff),
+            _ => Err(ExportError::UnknownFormat(ext)),
+        }
+    }
+}
+
+/// Speichert das Bild im Format, das die Dateiendung vorgibt. Mit `dpi` wird
+/// die Auflösung in die Datei geschrieben, damit Druckprogramme die richtige
+/// Größe vorschlagen.
+pub fn save_image(image: &Image, path: &Path, dpi: Option<f64>) -> Result<(), ExportError> {
+    // Erst das Format prüfen, damit bei einem Tippfehler keine leere Datei entsteht.
+    let format = Format::from_path(path)?;
+    let file = BufWriter::new(File::create(path)?);
+    match format {
+        Format::Png => write_png16(image, file, dpi),
+        Format::Tiff => write_tiff16(image, file, dpi),
+    }
+}
+
+/// Wandelt die Werte 0..1 in 16-Bit-Ganzzahlen 0..65535, R G B hintereinander.
+fn to_u16(image: &Image) -> Vec<u16> {
+    image
+        .pixels
+        .iter()
+        .flatten()
+        .map(|&v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
+        .collect()
+}
+
+/// Schreibt ein 16-Bit-RGB-PNG in einen beliebigen `Write`
+/// (eine Datei oder z. B. einen `Vec<u8>` in Tests).
 pub fn write_png16<W: Write>(image: &Image, out: W, dpi: Option<f64>) -> Result<(), ExportError> {
     let mut encoder = png::Encoder::new(out, image.width, image.height);
     encoder.set_color(png::ColorType::Rgb);
@@ -65,15 +124,38 @@ pub fn write_png16<W: Write>(image: &Image, out: W, dpi: Option<f64>) -> Result<
     let mut writer = encoder.write_header()?;
 
     // PNG speichert 16-Bit-Werte „big endian“: höherwertiges Byte zuerst.
-    let mut data = Vec::with_capacity(image.pixels.len() * 6);
-    for pixel in &image.pixels {
-        for &v in pixel {
-            let v16 = (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
-            data.extend_from_slice(&v16.to_be_bytes());
-        }
-    }
+    // `flat_map` macht aus jedem u16 zwei Bytes.
+    let data: Vec<u8> = to_u16(image)
+        .into_iter()
+        .flat_map(u16::to_be_bytes)
+        .collect();
     writer.write_image_data(&data)?;
     writer.finish()?;
+    Ok(())
+}
+
+/// Schreibt ein 16-Bit-RGB-TIFF, LZW-komprimiert mit horizontalem Prädiktor
+/// (speichert Differenzen zum Nachbarpixel, das komprimiert Verläufe viel
+/// besser). TIFF braucht `Seek`, weil am Ende Verweise nach vorne
+/// eingetragen werden.
+pub fn write_tiff16<W: Write + Seek>(
+    image: &Image,
+    out: W,
+    dpi: Option<f64>,
+) -> Result<(), ExportError> {
+    let mut encoder = TiffEncoder::new(out)?
+        .with_compression(Compression::Lzw)
+        .with_predictor(Predictor::Horizontal);
+    let mut tiff = encoder.new_image::<colortype::RGB16>(image.width, image.height)?;
+    if let Some(dpi) = dpi {
+        // TIFF speichert die Auflösung als Bruch; zwei Nachkommastellen reichen.
+        let value = Rational {
+            n: (dpi * 100.0).round() as u32,
+            d: 100,
+        };
+        tiff.resolution(ResolutionUnit::Inch, value);
+    }
+    tiff.write_data(&to_u16(image))?;
     Ok(())
 }
 
@@ -99,5 +181,47 @@ mod tests {
         let mut buf = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut buf).unwrap();
         assert_eq!(&buf[..6], &[0, 0, 0x80, 0x00, 0xFF, 0xFF]);
+    }
+
+    #[test]
+    fn tiff_round_trip_with_resolution() {
+        let image = Image {
+            width: 3,
+            height: 2,
+            pixels: vec![
+                [0.0, 0.5, 1.0],
+                [1.0, 0.0, 0.25],
+                [0.1, 0.2, 0.3],
+                [0.4, 0.5, 0.6],
+                [0.7, 0.8, 0.9],
+                [1.0, 1.0, 1.0],
+            ],
+        };
+        // `Cursor` macht aus einem Vec etwas, das `Write + Seek` kann.
+        let mut file = std::io::Cursor::new(Vec::new());
+        write_tiff16(&image, &mut file, Some(360.0)).unwrap();
+
+        file.set_position(0);
+        let mut decoder = tiff::decoder::Decoder::new(file).unwrap();
+        assert_eq!(decoder.dimensions().unwrap(), (3, 2));
+        assert_eq!(decoder.colortype().unwrap(), tiff::ColorType::RGB(16));
+        // Die Auflösung steht als Bruch drin: 36000/100 = 360 dpi.
+        let x_res = decoder.get_tag(tiff::tags::Tag::XResolution).unwrap();
+        assert_eq!(x_res, tiff::decoder::ifd::Value::Rational(36000, 100));
+        match decoder.read_image().unwrap() {
+            tiff::decoder::DecodingResult::U16(data) => assert_eq!(data, to_u16(&image)),
+            _ => panic!("16 Bit erwartet"),
+        }
+    }
+
+    #[test]
+    fn format_follows_extension() {
+        assert_eq!(Format::from_path(Path::new("a.PNG")).unwrap(), Format::Png);
+        assert_eq!(Format::from_path(Path::new("b.tif")).unwrap(), Format::Tiff);
+        assert_eq!(
+            Format::from_path(Path::new("c.TIFF")).unwrap(),
+            Format::Tiff
+        );
+        assert!(Format::from_path(Path::new("d.jpg")).is_err());
     }
 }

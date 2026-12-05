@@ -26,6 +26,9 @@ use crate::{Point, Scene, Transform};
 /// flam3 nutzt denselben Wert (`FUSE`).
 const FUSE: u32 = 20;
 
+/// In so viele Pakete mit eigenem Seed wird ein Render-Lauf geteilt.
+const CHUNKS: u64 = 64;
+
 /// Punkte, die so weit draußen liegen, gelten als „entlaufen“ und werden neu
 /// gestartet. Verhindert, dass NaN oder Unendlich die Kette vergiften.
 const ESCAPE_RADIUS_SQR: f64 = 1e20;
@@ -169,22 +172,31 @@ pub fn render(scene: &Scene, settings: &RenderSettings) -> RenderOutput {
     let workers = worker_count(settings, hw, hh);
     let total = settings.total_iterations();
 
-    // Die Iterationen gleichmäßig auf die Worker verteilen; der Rest geht an
-    // die ersten Worker, damit die Summe genau stimmt.
-    let per_worker = total / workers as u64;
-    let remainder = total % workers as u64;
+    // Die Arbeit wird in eine feste Zahl von Paketen geteilt, jedes mit
+    // eigenem Seed. Welcher Worker welches Paket rechnet, ändert am Bild
+    // fast nichts (nur die Reihenfolge beim Addieren). So ergibt derselbe
+    // Seed auf jedem Rechner dieselben Punktfolgen, egal wie viele Kerne er hat.
+    let chunks = CHUNKS.min(total.max(1));
+    let per_chunk = total / chunks;
+    let remainder = total % chunks;
 
     let plan = Plan::new(scene, &geometry);
 
     // `into_par_iter` verteilt die Worker-Nummern auf die Threads von rayon.
-    // Jeder Worker liefert ein eigenes Histogramm, `collect` sammelt sie in
-    // fester Reihenfolge, damit das Ergebnis reproduzierbar ist.
+    // Worker w rechnet die Pakete w, w + workers, w + 2·workers, … in sein
+    // eigenes Histogramm. `collect` sammelt die Histogramme in fester Reihenfolge.
     let parts: Vec<(Histogram, u64)> = (0..workers)
         .into_par_iter()
         .map(|w| {
-            let n = per_worker + u64::from((w as u64) < remainder);
-            let seed = settings.seed ^ (w as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            plan.run(n, seed, hw, hh)
+            let mut hist = Histogram::new(hw, hh);
+            let mut restarts = 0;
+            // `step_by` nimmt nur jedes `workers`-te Element.
+            for chunk in (w as u64..chunks).step_by(workers) {
+                let n = per_chunk + u64::from(chunk < remainder);
+                let seed = settings.seed ^ (chunk + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                restarts += plan.run(n, seed, &mut hist);
+            }
+            (hist, restarts)
         })
         .collect();
 
@@ -241,9 +253,9 @@ impl<'a> Plan<'a> {
         }
     }
 
-    /// Ein Worker: `iterations` Schritte des Chaos Game in ein eigenes Histogramm.
-    fn run(&self, iterations: u64, seed: u64, hw: usize, hh: usize) -> (Histogram, u64) {
-        let mut hist = Histogram::new(hw, hh);
+    /// Ein Paket: `iterations` Schritte des Chaos Game in das Histogramm des
+    /// Workers. Gibt die Zahl der Neustarts zurück.
+    fn run(&self, iterations: u64, seed: u64, hist: &mut Histogram) -> u64 {
         let mut rng = Rng::new(seed);
         let mut restarts = 0;
 
@@ -284,7 +296,7 @@ impl<'a> Plan<'a> {
                 cell[3] += w;
             }
         }
-        (hist, restarts)
+        restarts
     }
 
     /// Neuer Zufallspunkt in [-1, 1]², eingeschwungen über [`FUSE`] Schritte.
@@ -496,6 +508,29 @@ mod tests {
         let a = render(&sierpinski(), &small());
         let b = render(&sierpinski(), &small());
         assert_eq!(a.histogram, b.histogram);
+    }
+
+    #[test]
+    fn thread_count_does_not_change_the_image() {
+        // Eigene Thread-Pools mit 1 und 3 Threads; `install` führt die
+        // Closure darin aus, so dass `render` nur so viele Threads sieht.
+        let with_threads = |n| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap()
+                .install(|| render(&sierpinski(), &small()))
+        };
+        let (a, b) = (with_threads(1), with_threads(3));
+        assert_eq!((a.workers, b.workers), (1, 3));
+        for (ca, cb) in a.histogram.cells.iter().zip(&b.histogram.cells) {
+            // Treffer sind ganze Zahlen, die Summe ist exakt; Farben können
+            // sich in der letzten Stelle unterscheiden (Reihenfolge der Addition).
+            assert_eq!(ca[3], cb[3]);
+            for k in 0..3 {
+                assert!((ca[k] - cb[k]).abs() <= 1e-4 * ca[3].max(1.0));
+            }
+        }
     }
 
     #[test]
