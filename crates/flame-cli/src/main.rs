@@ -67,6 +67,12 @@ struct RenderArgs {
     /// Welche Flame aus einer flam3-Datei mit mehreren (ab 0).
     #[arg(long, default_value_t = 0)]
     index: usize,
+    /// Radius der Dichteschätzung in Pixeln (überschreibt die Szene; 0 = aus).
+    #[arg(long)]
+    estimator_radius: Option<f64>,
+    /// Radius des Rekonstruktionsfilters in Pixeln (überschreibt die Szene).
+    #[arg(long)]
+    filter_radius: Option<f64>,
     /// Speicher für Histogramme in GiB; begrenzt die Zahl paralleler Threads.
     #[arg(long, default_value_t = 4.0)]
     memory_gib: f64,
@@ -157,7 +163,18 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
         ));
     }
     // `swap_remove` holt das Element heraus, ohne es zu kopieren.
-    let loaded = all.swap_remove(args.index);
+    let mut loaded = all.swap_remove(args.index);
+
+    // Überschreibungen von der Kommandozeile; `if let` greift nur, wenn die
+    // Option angegeben wurde.
+    if let Some(r) = args.estimator_radius {
+        loaded.scene.filter.estimator_radius = r;
+        loaded.scene.filter.estimator_minimum = loaded.scene.filter.estimator_minimum.min(r);
+    }
+    if let Some(r) = args.filter_radius {
+        loaded.scene.filter.spatial_radius = r;
+    }
+    loaded.scene.validate().map_err(|e| e.to_string())?;
 
     if let Some(report) = &loaded.report
         && !report.is_lossless()
@@ -205,7 +222,10 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
 
     let start = Instant::now();
     let image = tone_map(&out.histogram, scene, &settings);
-    println!("  Tone Mapping: {:.2} s", start.elapsed().as_secs_f64());
+    println!(
+        "  Dichteschätzung und Tone Mapping: {:.2} s",
+        start.elapsed().as_secs_f64()
+    );
 
     let start = Instant::now();
     save_png16(&image, &args.output, args.dpi).map_err(|e| e.to_string())?;

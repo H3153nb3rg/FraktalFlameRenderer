@@ -5,7 +5,9 @@
 //! GPU- und UI-Abhängigkeiten, damit es überall gebaut und getestet werden kann.
 
 pub mod affine;
+pub mod density;
 pub mod export;
+pub mod filter;
 pub mod import;
 pub mod point;
 pub mod render;

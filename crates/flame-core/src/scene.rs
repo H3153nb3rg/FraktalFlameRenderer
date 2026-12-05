@@ -83,6 +83,35 @@ impl Default for ToneMap {
     }
 }
 
+/// Filter-Parameter: Dichteschätzung und Rekonstruktionsfilter.
+/// Namen und Standardwerte wie in flam3.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Filter {
+    /// Radius des Rekonstruktionsfilters in Ausgabepixeln (flam3: `filter`).
+    /// Größer heißt weicher; 0 ergibt einen reinen Mittelwert.
+    pub spatial_radius: f64,
+    /// Größter Radius der Dichteschätzung in Ausgabepixeln, benutzt für
+    /// Zellen mit nur einem Treffer. 0 schaltet die Dichteschätzung ab.
+    pub estimator_radius: f64,
+    /// Kleinster Radius, auf den dichte Bereiche schrumpfen.
+    pub estimator_minimum: f64,
+    /// Wie schnell der Radius mit der Dichte schrumpft:
+    /// `radius = estimator_radius / treffer^curve`.
+    pub estimator_curve: f64,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            spatial_radius: 0.5,
+            estimator_radius: 9.0,
+            estimator_minimum: 0.0,
+            estimator_curve: 0.4,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     pub format_version: u32,
@@ -105,6 +134,8 @@ pub struct Scene {
     pub palette: Vec<[f64; 3]>,
     #[serde(default)]
     pub tone_map: ToneMap,
+    #[serde(default)]
+    pub filter: Filter,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +147,7 @@ pub enum SceneError {
     XaosShape { expected: usize },
     EmptyPalette,
     InvalidCamera,
+    InvalidFilter,
 }
 
 impl fmt::Display for SceneError {
@@ -138,6 +170,10 @@ impl fmt::Display for SceneError {
             }
             Self::EmptyPalette => write!(f, "Palette ist leer"),
             Self::InvalidCamera => write!(f, "Kamerabreite muss positiv und endlich sein"),
+            Self::InvalidFilter => write!(
+                f,
+                "Filter: Radien müssen ≥ 0 sein, Minimum ≤ Radius und Kurve > 0"
+            ),
         }
     }
 }
@@ -174,6 +210,19 @@ impl Scene {
         }
         if !(self.camera.width.is_finite() && self.camera.width > 0.0) {
             return Err(SceneError::InvalidCamera);
+        }
+        let fl = &self.filter;
+        // `(0.0..=50.0).contains(&x)` liest sich wie „x liegt zwischen 0 und 50“
+        // und ist für NaN automatisch falsch.
+        let radius_ok = |r: f64| (0.0..=50.0).contains(&r);
+        if !(radius_ok(fl.spatial_radius)
+            && radius_ok(fl.estimator_radius)
+            && radius_ok(fl.estimator_minimum)
+            && fl.estimator_minimum <= fl.estimator_radius
+            && fl.estimator_curve > 0.0
+            && fl.estimator_curve.is_finite())
+        {
+            return Err(SceneError::InvalidFilter);
         }
         Ok(())
     }
