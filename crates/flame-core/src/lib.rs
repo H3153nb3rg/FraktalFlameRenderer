@@ -5,9 +5,13 @@
 //! GPU- und UI-Abhängigkeiten, damit es überall gebaut und getestet werden kann.
 
 pub mod affine;
+pub mod export;
 pub mod import;
 pub mod point;
+pub mod render;
+pub mod rng;
 pub mod scene;
+pub mod tonemap;
 pub mod variation;
 
 pub use affine::Affine;

@@ -1,0 +1,178 @@
+//! Tone Mapping: vom Histogramm (Trefferzahlen) zum fertigen Bild.
+//!
+//! Ein Histogramm hat oft Zellen mit einer Million Treffer neben Zellen mit
+//! einem einzigen. Linear skaliert wäre fast alles schwarz. Deshalb wird
+//! logarithmisch skaliert, danach Gamma angewendet. Die Formeln folgen flam3
+//! (`rect.c`, `palettes.c`), umgerechnet auf Werte von 0 bis 1:
+//!
+//! 1. Pro Histogramm-Zelle mit `a` Treffern und Farbsumme `rgb`:
+//!    `ls = k1 · ln(1 + a·k2) / a`, damit werden `rgb` und `a` multipliziert.
+//!    `k2` normiert auf die Iterationen pro Fläche, `k1` ist die Helligkeit.
+//! 2. Oversampling: Je `os × os` Zellen werden zu einem Pixel gemittelt.
+//! 3. Gamma: Die Dichte `a` wird zu `alpha = a^(1/gamma)`, unterhalb von
+//!    `gamma_threshold` linear angenähert, damit dunkle Bereiche nicht rauschen.
+//! 4. Vibrancy mischt zwei Arten, Gamma auf Farbe anzuwenden: gemeinsam über
+//!    die Dichte (satte Farben) oder je Kanal (wie ein normales Gamma).
+//! 5. Wo `alpha < 1` ist, scheint der Hintergrund durch.
+//!
+//! Nicht übernommen: flam3s „highlight power“ (Standard dort: aus) und
+//! Filter außer dem einfachen Mittelwert. Ein besserer Rekonstruktionsfilter
+//! kommt später, zusammen mit der Dichte-Schätzung.
+
+use rayon::prelude::*;
+
+use crate::Scene;
+use crate::render::{Histogram, RenderSettings};
+
+/// Fertiges Bild mit linearen Werten von 0 bis 1, Zeile für Zeile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<[f32; 3]>,
+}
+
+/// Wendet das Tone Mapping der Szene auf ein Histogramm an.
+pub fn tone_map(hist: &Histogram, scene: &Scene, settings: &RenderSettings) -> Image {
+    let tm = &scene.tone_map;
+    let os = settings.oversample as usize;
+    let (width, height) = (settings.width as usize, settings.height as usize);
+    assert_eq!((hist.width, hist.height), (width * os, height * os));
+
+    // Fläche des Bildausschnitts in Welteinheiten².
+    let area = scene.camera.width * scene.camera.width * height as f64 / width as f64;
+    let k1 = tm.brightness * 268.0 / 256.0;
+    let k2 = (os * os) as f64 / (area * settings.quality);
+
+    let g = 1.0 / tm.gamma;
+    let background = tm.background;
+    let samples = (os * os) as f64;
+
+    let mut pixels = vec![[0.0f32; 3]; width * height];
+
+    // `par_chunks_mut` gibt jedem Thread eigene Bildzeilen zum Beschreiben.
+    // So braucht es keine Sperren, weil sich die Bereiche nicht überlappen.
+    pixels
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, pixel) in row.iter_mut().enumerate() {
+                // Schritt 1 und 2: log-skalieren und os×os Zellen mitteln.
+                let mut acc = [0.0f64; 4];
+                for sy in 0..os {
+                    let start = (y * os + sy) * hist.width + x * os;
+                    for cell in &hist.cells[start..start + os] {
+                        let a = f64::from(cell[3]);
+                        if a <= 0.0 {
+                            continue;
+                        }
+                        let ls = k1 * (a * k2).ln_1p() / a;
+                        for k in 0..4 {
+                            acc[k] += f64::from(cell[k]) * ls;
+                        }
+                    }
+                }
+                let acc = acc.map(|v| v / samples);
+                *pixel = finish_pixel(acc, g, tm.gamma_threshold, tm.vibrancy, background);
+            }
+        });
+
+    Image {
+        width: settings.width,
+        height: settings.height,
+        pixels,
+    }
+}
+
+/// Schritte 3 bis 5 für einen Pixel. `acc` ist [R, G, B, Dichte].
+fn finish_pixel(
+    acc: [f64; 4],
+    g: f64,
+    threshold: f64,
+    vibrancy: f64,
+    background: [f64; 3],
+) -> [f32; 3] {
+    let density = acc[3];
+    let (alpha, ls) = if density > 0.0 {
+        let alpha = calc_alpha(density, g, threshold);
+        (alpha.clamp(0.0, 1.0), vibrancy * alpha / density)
+    } else {
+        (0.0, 0.0)
+    };
+
+    // `std::array::from_fn` baut das Array [R, G, B] Kanal für Kanal.
+    std::array::from_fn(|k| {
+        let c = acc[k];
+        let v = ls * c + (1.0 - vibrancy) * c.max(0.0).powf(g) + (1.0 - alpha) * background[k];
+        v.clamp(0.0, 1.0) as f32
+    })
+}
+
+/// Gamma auf die Dichte, mit linearem Übergang unterhalb von `linrange`
+/// (flam3 `flam3_calc_alpha`). Ohne diesen Übergang würde `x^(1/4)` kleine,
+/// verrauschte Werte stark aufhellen.
+fn calc_alpha(density: f64, g: f64, linrange: f64) -> f64 {
+    if density <= 0.0 {
+        0.0
+    } else if density < linrange {
+        let frac = density / linrange;
+        let linear = density * linrange.powf(g) / linrange;
+        (1.0 - frac) * linear + frac * density.powf(g)
+    } else {
+        density.powf(g)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scene() -> Scene {
+        serde_json::from_str(include_str!("../../../examples/sierpinski.json")).unwrap()
+    }
+
+    fn settings() -> RenderSettings {
+        RenderSettings {
+            width: 4,
+            height: 2,
+            oversample: 2,
+            ..RenderSettings::default()
+        }
+    }
+
+    #[test]
+    fn empty_histogram_shows_background() {
+        let mut scene = scene();
+        scene.tone_map.background = [0.25, 0.5, 1.0];
+        let s = settings();
+        let (w, h) = s.histogram_size();
+        let image = tone_map(&Histogram::new(w, h), &scene, &s);
+        assert_eq!(image.pixels.len(), 8);
+        assert!(image.pixels.iter().all(|p| *p == [0.25, 0.5, 1.0]));
+    }
+
+    #[test]
+    fn more_hits_are_brighter_but_saturate() {
+        let scene = scene();
+        let s = settings();
+        let (w, h) = s.histogram_size();
+        let mut hist = Histogram::new(w, h);
+        // Pixel (0,0): ein weißer Treffer, Pixel (1,0): zwei, Pixel (2,0):
+        // sehr viele. Jeweils nur in der linken oberen Oversampling-Zelle.
+        for (x, hits) in [(0usize, 1.0f32), (1, 2.0), (2, 1e9)] {
+            hist.cells[x * 2] = [hits, hits, hits, hits];
+        }
+        let image = tone_map(&hist, &scene, &s);
+        let v: Vec<f32> = image.pixels[..3].iter().map(|p| p[0]).collect();
+        assert!(0.0 < v[0] && v[0] < v[1] && v[1] <= v[2], "{v:?}");
+        assert_eq!(v[2], 1.0, "sehr viele Treffer sind voll gesättigt");
+    }
+
+    #[test]
+    fn calc_alpha_is_continuous_at_threshold() {
+        let g = 1.0 / 4.0;
+        let below = calc_alpha(0.01 - 1e-9, g, 0.01);
+        let above = calc_alpha(0.01, g, 0.01);
+        assert!((below - above).abs() < 1e-6);
+    }
+}

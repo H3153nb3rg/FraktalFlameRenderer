@@ -1,59 +1,220 @@
-//! Kommandozeilen-Renderer. Im Moment liest er eine Szene (JSON oder
-//! flam3-XML), prüft sie und gibt eine Zusammenfassung aus; das Rendern kommt
-//! in Phase 0 dazu.
+//! Kommandozeilen-Renderer.
+//!
+//! ```text
+//! flame-cli info   <datei>                 Szene prüfen und beschreiben
+//! flame-cli render <datei> -o bild.png     Szene rendern (CPU)
+//! ```
+//!
+//! `<datei>` ist eine Szene im eigenen JSON-Format oder eine flam3-Datei
+//! (`.flame`/`.flam3`). Die Argumente beschreibt `clap` über die Structs unten:
+//! Jedes Feld wird zu einer Option, der Doc-Kommentar zum Hilfetext.
 
-use std::{env, fs, path::Path, process::ExitCode};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
 
-use flame_core::{Scene, import::flam3};
+use clap::{Args, Parser, Subcommand};
+use flame_core::Scene;
+use flame_core::export::save_png16;
+use flame_core::import::flam3::{self, ImportReport};
+use flame_core::render::{RenderSettings, render};
+use flame_core::tonemap::tone_map;
+
+#[derive(Parser)]
+#[command(version, about = "Fractal-Flame-Renderer (CPU-Referenz)")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Szene laden, prüfen und zusammenfassen.
+    Info {
+        /// Szene (.json) oder flam3-Datei (.flame/.flam3).
+        file: PathBuf,
+    },
+    /// Szene rendern und als 16-Bit-PNG speichern.
+    Render(RenderArgs),
+}
+
+#[derive(Args)]
+struct RenderArgs {
+    /// Szene (.json) oder flam3-Datei (.flame/.flam3).
+    file: PathBuf,
+    /// Ausgabedatei (PNG, 16 Bit pro Kanal).
+    #[arg(short, long)]
+    output: PathBuf,
+    /// Breite in Pixeln.
+    #[arg(long, default_value_t = 1200)]
+    width: u32,
+    /// Höhe in Pixeln. Ohne Angabe: Seitenverhältnis aus der flam3-Datei,
+    /// bei JSON quadratisch.
+    #[arg(long)]
+    height: Option<u32>,
+    /// Iterationen pro Pixel. Mehr heißt weniger Rauschen und längere Laufzeit.
+    #[arg(short, long, default_value_t = 200.0)]
+    quality: f64,
+    /// Oversampling je Achse (1 bis 4 sind üblich).
+    #[arg(long, default_value_t = 2)]
+    oversample: u32,
+    /// Startwert für den Zufallsgenerator.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Auflösung für den Druck, wird nur in die Datei geschrieben.
+    #[arg(long)]
+    dpi: Option<f64>,
+    /// Welche Flame aus einer flam3-Datei mit mehreren (ab 0).
+    #[arg(long, default_value_t = 0)]
+    index: usize,
+    /// Speicher für Histogramme in GiB; begrenzt die Zahl paralleler Threads.
+    #[arg(long, default_value_t = 4.0)]
+    memory_gib: f64,
+}
 
 fn main() -> ExitCode {
-    let Some(path) = env::args().nth(1) else {
-        eprintln!("Aufruf: flame-cli <szene.json | datei.flame>");
-        return ExitCode::from(2);
+    let cli = Cli::parse();
+    // Alle Fehler landen als Text hier; `Box<dyn Error>` wäre die Alternative,
+    // aber für eine CLI reicht eine lesbare Meldung.
+    let result = match cli.command {
+        Command::Info { file } => info(&file),
+        Command::Render(args) => render_command(&args),
     };
-
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) => {
-            eprintln!("{path}: {err}");
-            return ExitCode::FAILURE;
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("Fehler: {msg}");
+            ExitCode::FAILURE
         }
-    };
+    }
+}
 
-    let is_flam3 = Path::new(&path)
+/// Eine geladene Szene plus das, was nur flam3-Dateien mitbringen.
+struct Loaded {
+    scene: Scene,
+    /// Bildgröße aus der flam3-Datei, falls vorhanden.
+    size: Option<(u32, u32)>,
+    report: Option<ImportReport>,
+}
+
+/// Lädt alle Szenen einer Datei (JSON enthält genau eine).
+fn load(path: &Path) -> Result<Vec<Loaded>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let is_flam3 = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("flame") || e.eq_ignore_ascii_case("flam3"));
 
-    if is_flam3 {
-        match flam3::parse_flam3(&text) {
-            Ok(flames) => {
-                for flame in flames {
-                    print_scene(&flame.scene);
-                    print_report(&flame.report);
-                    println!();
-                }
-                ExitCode::SUCCESS
-            }
-            Err(err) => {
-                eprintln!("{path}: {err}");
-                ExitCode::FAILURE
-            }
-        }
+    let loaded = if is_flam3 {
+        flam3::parse_flam3(&text)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .into_iter()
+            .map(|f| Loaded {
+                scene: f.scene,
+                size: Some(f.size),
+                report: Some(f.report),
+            })
+            .collect()
     } else {
-        let scene: Scene = match serde_json::from_str(&text) {
-            Ok(scene) => scene,
-            Err(err) => {
-                eprintln!("{path}: ungültiges JSON: {err}");
-                return ExitCode::FAILURE;
-            }
-        };
-        if let Err(err) = scene.validate() {
-            eprintln!("{path}: {err}");
-            return ExitCode::FAILURE;
-        }
-        print_scene(&scene);
-        ExitCode::SUCCESS
+        let scene: Scene = serde_json::from_str(&text)
+            .map_err(|e| format!("{}: ungültiges JSON: {e}", path.display()))?;
+        vec![Loaded {
+            scene,
+            size: None,
+            report: None,
+        }]
+    };
+
+    for l in &loaded {
+        l.scene
+            .validate()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
     }
+    Ok(loaded)
+}
+
+fn info(path: &Path) -> Result<(), String> {
+    for (i, l) in load(path)?.iter().enumerate() {
+        println!("[{i}]");
+        print_scene(&l.scene);
+        if let Some((w, h)) = l.size {
+            println!("Bildgröße in der Datei: {w} × {h}");
+        }
+        if let Some(report) = &l.report {
+            print_report(report);
+        }
+        println!();
+    }
+    Ok(())
+}
+
+fn render_command(args: &RenderArgs) -> Result<(), String> {
+    let mut all = load(&args.file)?;
+    let count = all.len();
+    if args.index >= count {
+        return Err(format!(
+            "--index {} gibt es nicht, die Datei hat {count} Flame(s)",
+            args.index
+        ));
+    }
+    // `swap_remove` holt das Element heraus, ohne es zu kopieren.
+    let loaded = all.swap_remove(args.index);
+
+    if let Some(report) = &loaded.report
+        && !report.is_lossless()
+    {
+        println!("Achtung, Import unvollständig:");
+        print_report(report);
+    }
+
+    let height = args.height.unwrap_or_else(|| match loaded.size {
+        Some((w, h)) => (f64::from(args.width) * f64::from(h) / f64::from(w)).round() as u32,
+        None => args.width,
+    });
+    if args.width == 0 || height == 0 || args.oversample == 0 {
+        return Err("Breite, Höhe und Oversampling müssen größer als 0 sein".into());
+    }
+
+    let settings = RenderSettings {
+        width: args.width,
+        height,
+        oversample: args.oversample,
+        quality: args.quality,
+        seed: args.seed,
+        memory_budget: (args.memory_gib * (1u64 << 30) as f64) as u64,
+    };
+
+    let scene = &loaded.scene;
+    println!(
+        "Rendere „{}“: {} × {} px, Oversampling {}, {:.1} Mio. Iterationen",
+        scene.name,
+        settings.width,
+        settings.height,
+        settings.oversample,
+        settings.total_iterations() as f64 / 1e6
+    );
+
+    let start = Instant::now();
+    let out = render(scene, &settings);
+    let t_render = start.elapsed();
+    println!(
+        "  Chaos Game: {:.2} s mit {} Thread(s), {} Neustarts",
+        t_render.as_secs_f64(),
+        out.workers,
+        out.restarts
+    );
+
+    let start = Instant::now();
+    let image = tone_map(&out.histogram, scene, &settings);
+    println!("  Tone Mapping: {:.2} s", start.elapsed().as_secs_f64());
+
+    let start = Instant::now();
+    save_png16(&image, &args.output, args.dpi).map_err(|e| e.to_string())?;
+    println!(
+        "  Gespeichert: {} ({:.2} s)",
+        args.output.display(),
+        start.elapsed().as_secs_f64()
+    );
+    Ok(())
 }
 
 fn print_scene(scene: &Scene) {
@@ -67,20 +228,18 @@ fn print_scene(scene: &Scene) {
             names.join(", ")
         );
     }
-    println!(
-        "Final Transform: {}",
-        if scene.final_transform.is_some() {
-            "ja"
-        } else {
-            "nein"
-        }
-    );
+    let has_final = if scene.final_transform.is_some() {
+        "ja"
+    } else {
+        "nein"
+    };
+    println!("Final Transform: {has_final}");
     if scene.symmetry != 0 {
         println!("Symmetrie: {}", scene.symmetry);
     }
 }
 
-fn print_report(report: &flam3::ImportReport) {
+fn print_report(report: &ImportReport) {
     if report.is_lossless() {
         println!("Import: vollständig");
         return;
