@@ -17,6 +17,7 @@
 //! Alle Funktionen nehmen den Zufallsgenerator als `&mut Rng`. Gleicher Seed
 //! heißt gleiches Ergebnis, das macht die Tests reproduzierbar.
 
+use crate::palette::{Gradient, PALETTE_SIZE};
 use crate::render::{RenderSettings, render, sample_points};
 use crate::rng::Rng;
 use crate::scene::{Camera, FORMAT_VERSION, Filter, ToneMap};
@@ -24,9 +25,6 @@ use crate::{Affine, Point, Scene, Transform, Variation, WeightedVariation};
 
 /// So viele Kandidatinnen werden höchstens ausprobiert.
 pub const TRIES: usize = 30;
-
-/// Einträge einer erzeugten Palette.
-const PALETTE_SIZE: usize = 256;
 
 /// Höchstens so viele Transformationen erzeugt [`mutate`].
 const MAX_TRANSFORMS: usize = 6;
@@ -476,48 +474,9 @@ fn random_transform(rng: &mut Rng, shared: Option<Variation>) -> Transform {
     }
 }
 
-/// Ein Farbverlauf durch 3 bis 5 zufällige Farben mit ähnlichem Farbton.
+/// Eine zufällige Palette (siehe [`Gradient::random`]).
 fn random_palette(rng: &mut Rng) -> Vec<[f64; 3]> {
-    let stops = 3 + below(rng, 3);
-    let hue = rng.next_f64();
-    // Wie weit sich der Farbton über die Palette dreht (bis zu einer halben
-    // Runde im Farbkreis).
-    let turn = 0.5 * rng.next_signed();
-    let colors: Vec<[f64; 3]> = (0..stops)
-        .map(|k| {
-            let h = hue + turn * k as f64 / (stops - 1) as f64;
-            let s = 0.5 + 0.5 * rng.next_f64();
-            let v = 0.3 + 0.7 * rng.next_f64();
-            hsv_to_rgb(h, s, v)
-        })
-        .collect();
-    (0..PALETTE_SIZE)
-        .map(|i| {
-            // Position zwischen zwei Stützfarben, linear gemischt.
-            let x = i as f64 / (PALETTE_SIZE - 1) as f64 * (stops - 1) as f64;
-            let k = (x as usize).min(stops - 2);
-            let f = x - k as f64;
-            let (a, b) = (colors[k], colors[k + 1]);
-            std::array::from_fn(|c| a[c] + (b[c] - a[c]) * f)
-        })
-        .collect()
-}
-
-/// Farbton `h` (in Umdrehungen, beliebig groß), Sättigung und Helligkeit in
-/// [0, 1] nach RGB.
-fn hsv_to_rgb(h: f64, s: f64, v: f64) -> [f64; 3] {
-    let h = h.rem_euclid(1.0) * 6.0;
-    let sector = h as u32;
-    let f = h - f64::from(sector);
-    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
-    match sector {
-        0 => [v, t, p],
-        1 => [q, v, p],
-        2 => [p, v, t],
-        3 => [p, q, v],
-        4 => [t, p, v],
-        _ => [v, p, q],
-    }
+    Gradient::random(rng).sample(PALETTE_SIZE)
 }
 
 /// Zufälliger Index in `0..n` (`n` > 0).

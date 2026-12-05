@@ -13,6 +13,7 @@ use flame_core::tonemap::Image;
 
 use crate::export::{self, Status};
 use crate::history::History;
+use crate::palette_editor::PaletteEditor;
 use crate::panels;
 use crate::preview::{Frame, Job, Preview, QUALITY_STEPS};
 use crate::variants::Variants;
@@ -40,6 +41,7 @@ pub struct App {
     history: History,
     export: ExportDialog,
     variants: Variants,
+    palette: PaletteEditor,
 }
 
 /// Einstellungen und Zustand des Fensters „Bild rendern“.
@@ -91,6 +93,7 @@ impl App {
             history: History::new(&start),
             export: ExportDialog::default(),
             variants,
+            palette: PaletteEditor::new(),
             scene: start,
             path: None,
             preview,
@@ -440,7 +443,7 @@ impl eframe::App for App {
                         ui.label("Name");
                         ui.text_edit_singleline(&mut self.scene.name);
                     });
-                    if panels::scene_editor(ui, &mut self.scene) {
+                    if panels::scene_editor(ui, &mut self.scene, &mut self.palette) {
                         self.message = None;
                     }
                 });

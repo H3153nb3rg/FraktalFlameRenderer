@@ -18,6 +18,7 @@
 mod app;
 mod export;
 mod history;
+mod palette_editor;
 mod panels;
 mod preview;
 mod variants;
