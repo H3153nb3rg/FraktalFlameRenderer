@@ -398,7 +398,10 @@ impl GpuRenderer {
     /// Liest das f32-Histogramm Band für Band in den Arbeitsspeicher.
     fn read_histogram(&self, gpu: &GpuBuffers, bands: &Bands) -> Result<Vec<[f32; 4]>, GpuError> {
         let mut cells = Vec::with_capacity(bands.width * bands.height);
-        for k in 0..bands.count {
+        // `take` nimmt nur die benutzten Bänder; die übrigen Puffer sind
+        // Platzhalter, weil der Shader immer vier Bindungen erwartet.
+        // `enumerate` liefert zu jedem Element seine Nummer `k` mit.
+        for (k, accum) in gpu.accum.iter().take(bands.count).enumerate() {
             let bytes = bands.band_bytes(k);
             // Ein Puffer, den die CPU lesen darf („staging“). Nur für dieses
             // Band, damit nicht das ganze Histogramm doppelt im Speicher liegt.
@@ -409,7 +412,7 @@ impl GpuRenderer {
                 mapped_at_creation: false,
             });
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            encoder.copy_buffer_to_buffer(&gpu.accum[k], 0, &staging, 0, bytes);
+            encoder.copy_buffer_to_buffer(accum, 0, &staging, 0, bytes);
             self.queue.submit([encoder.finish()]);
 
             let view = self.read_staging(&staging)?;
