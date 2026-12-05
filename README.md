@@ -7,8 +7,10 @@ nichtlinearen Variationen), gebaut für **großformatige Drucke** bis A2 bei
 Geschrieben in **Rust**, gerendert auf der GPU über **wgpu**
 (DirectX 12, Vulkan, Metal), Oberfläche mit **egui**. Lizenz: GPL-3.0.
 
-> Status: Phase 0 hat begonnen. Es gibt das Szenenmodell, den .flame-Import, die ersten
-> Variationen und einen Kommandozeilen-Prüfer; gerendert wird noch nicht.
+> Status: Phase 0. Es gibt das Szenenmodell, den .flame-Import, die ersten
+> Variationen und einen CPU-Renderer mit 16-Bit-PNG-Ausgabe über die Kommandozeile.
+
+![Beispiel: examples/spiral.flame](examples/spiral.png)
 
 ## Aufbau
 
@@ -28,9 +30,19 @@ Voraussetzung ist eine aktuelle stabile Rust-Toolchain (`rustup`).
 ```sh
 cargo build --workspace
 cargo test --workspace
-cargo run -p flame-cli -- examples/sierpinski.json
-cargo run -p flame-cli -- crates/flame-core/tests/data/features.flame
+cargo run -p flame-cli -- info crates/flame-core/tests/data/features.flame
 ```
+
+Rendern (immer mit `--release`, sonst ist es um ein Vielfaches langsamer):
+
+```sh
+cargo run --release -p flame-cli -- render examples/spiral.flame -o spiral.png --width 1600 -q 500
+cargo run --release -p flame-cli -- render --help
+```
+
+`-q` (Iterationen pro Pixel) bestimmt das Rauschen: 100 für eine Vorschau,
+1000 und mehr für ein sauberes Bild. Der CPU-Renderer ist die Referenz zum
+Lernen und Vergleichen; für A2-Drucke ist später die GPU zuständig.
 
 Vor einem Pull Request bitte zusätzlich:
 

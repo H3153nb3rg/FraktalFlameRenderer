@@ -10,6 +10,8 @@ repository.workspace = true
 [dependencies]
 serde.workspace = true
 roxmltree.workspace = true
+rayon.workspace = true
+png.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

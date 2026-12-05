@@ -1,0 +1,512 @@
+//! CPU-Referenz-Renderer: Chaos Game und Histogramm.
+//!
+//! Ablauf (nach „The Fractal Flame Algorithm“ und flam3 `rect.c`):
+//!
+//! 1. Ein zufälliger Startpunkt wird einige Iterationen „eingeschwungen“.
+//! 2. In jeder Iteration wählt der [`Selector`] eine Transformation (mit Xaos
+//!    abhängig von der vorherigen), der Punkt wird transformiert und seine
+//!    Farbkoordinate wandert Richtung Farbe der Transformation.
+//! 3. Optional wird der Final Transform angewendet (nur für die Ausgabe).
+//! 4. Die Kamera rechnet Welt- in Pixelkoordinaten um, der Treffer landet im
+//!    [`Histogram`].
+//!
+//! Parallelisierung: Jeder Worker-Thread hat ein eigenes Histogramm, am Ende
+//! werden sie addiert. Das braucht pro Worker den vollen Speicher; deshalb
+//! begrenzt [`RenderSettings::memory_budget`] die Zahl der Worker. Für große
+//! Druckformate ist das der falsche Weg, dort übernimmt später die GPU.
+
+use rayon::prelude::*;
+
+use crate::rng::Rng;
+use crate::scene::symmetry_transforms;
+use crate::{Point, Scene, Transform};
+
+/// Wie viele Iterationen ein neuer Punkt läuft, bevor er gezeichnet wird.
+/// flam3 nutzt denselben Wert (`FUSE`).
+const FUSE: u32 = 20;
+
+/// Punkte, die so weit draußen liegen, gelten als „entlaufen“ und werden neu
+/// gestartet. Verhindert, dass NaN oder Unendlich die Kette vergiften.
+const ESCAPE_RADIUS_SQR: f64 = 1e20;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderSettings {
+    /// Ausgabegröße in Pixeln.
+    pub width: u32,
+    pub height: u32,
+    /// Oversampling je Achse: 2 heißt 2×2 Histogramm-Zellen pro Ausgabepixel.
+    pub oversample: u32,
+    /// Iterationen pro Ausgabepixel („quality“ in flam3).
+    pub quality: f64,
+    /// Startwert der Zufallszahlen; gleicher Seed ergibt bei gleicher
+    /// Thread-Zahl dasselbe Bild.
+    pub seed: u64,
+    /// Obergrenze für den Speicher aller Histogramme zusammen in Byte.
+    pub memory_budget: u64,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        Self {
+            width: 800,
+            height: 600,
+            oversample: 2,
+            quality: 100.0,
+            seed: 1,
+            memory_budget: 4 << 30, // 4 GiB
+        }
+    }
+}
+
+impl RenderSettings {
+    pub fn histogram_size(&self) -> (usize, usize) {
+        (
+            (self.width * self.oversample) as usize,
+            (self.height * self.oversample) as usize,
+        )
+    }
+
+    pub fn total_iterations(&self) -> u64 {
+        (self.quality * f64::from(self.width) * f64::from(self.height)) as u64
+    }
+}
+
+/// Eine Histogrammzelle: Summe der Farben (R, G, B) und der Treffer (A),
+/// jeweils mit der Deckkraft gewichtet.
+pub type Cell = [f32; 4];
+
+/// Das Histogramm in Oversampling-Auflösung, Zeile für Zeile gespeichert.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Histogram {
+    pub width: usize,
+    pub height: usize,
+    pub cells: Vec<Cell>,
+}
+
+impl Histogram {
+    pub fn new(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            cells: vec![[0.0; 4]; width * height],
+        }
+    }
+
+    pub fn bytes(width: usize, height: usize) -> u64 {
+        (width * height * std::mem::size_of::<Cell>()) as u64
+    }
+
+    /// Addiert ein zweites Histogramm gleicher Größe.
+    pub fn add(&mut self, other: &Histogram) {
+        assert_eq!((self.width, self.height), (other.width, other.height));
+        // `zip` läuft über beide Vektoren gleichzeitig.
+        for (a, b) in self.cells.iter_mut().zip(&other.cells) {
+            for k in 0..4 {
+                a[k] += b[k];
+            }
+        }
+    }
+
+    /// Summe aller Treffer (Kanal A), z. B. für Tests.
+    pub fn total_hits(&self) -> f64 {
+        self.cells.iter().map(|c| f64::from(c[3])).sum()
+    }
+}
+
+/// Ergebnis eines Render-Laufs.
+#[derive(Debug, Clone)]
+pub struct RenderOutput {
+    pub histogram: Histogram,
+    pub iterations: u64,
+    /// Neu gestartete Punkte, weil sie entlaufen oder ungültig waren.
+    pub restarts: u64,
+    /// Anzahl paralleler Worker, die tatsächlich benutzt wurden.
+    pub workers: usize,
+}
+
+/// Rendert das Histogramm einer Szene. Die Szene sollte vorher mit
+/// [`Scene::validate`] geprüft sein.
+pub fn render(scene: &Scene, settings: &RenderSettings) -> RenderOutput {
+    let (hw, hh) = settings.histogram_size();
+    let workers = worker_count(settings, hw, hh);
+    let total = settings.total_iterations();
+
+    // Die Iterationen gleichmäßig auf die Worker verteilen; der Rest geht an
+    // die ersten Worker, damit die Summe genau stimmt.
+    let per_worker = total / workers as u64;
+    let remainder = total % workers as u64;
+
+    let plan = Plan::new(scene, settings);
+
+    // `into_par_iter` verteilt die Worker-Nummern auf die Threads von rayon.
+    // Jeder Worker liefert ein eigenes Histogramm, `collect` sammelt sie in
+    // fester Reihenfolge, damit das Ergebnis reproduzierbar ist.
+    let parts: Vec<(Histogram, u64)> = (0..workers)
+        .into_par_iter()
+        .map(|w| {
+            let n = per_worker + u64::from((w as u64) < remainder);
+            let seed = settings.seed ^ (w as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            plan.run(n, seed, hw, hh)
+        })
+        .collect();
+
+    let mut parts = parts.into_iter();
+    let (mut histogram, mut restarts) = parts.next().expect("mindestens ein Worker");
+    for (h, r) in parts {
+        histogram.add(&h);
+        restarts += r;
+    }
+
+    RenderOutput {
+        histogram,
+        iterations: total,
+        restarts,
+        workers,
+    }
+}
+
+fn worker_count(settings: &RenderSettings, hw: usize, hh: usize) -> usize {
+    let by_memory = (settings.memory_budget / Histogram::bytes(hw, hh).max(1)) as usize;
+    rayon::current_num_threads().min(by_memory).max(1)
+}
+
+/// Alles, was pro Render-Lauf einmal vorberechnet wird und dann von allen
+/// Workern nur gelesen wird.
+struct Plan<'a> {
+    /// Normale Transformationen, danach die aus der Symmetrie.
+    transforms: Vec<&'a Transform>,
+    symmetry: Vec<Transform>,
+    final_transform: Option<&'a Transform>,
+    selector: Selector,
+    palette: &'a [[f64; 3]],
+    camera: CameraMap,
+}
+
+impl<'a> Plan<'a> {
+    fn new(scene: &'a Scene, settings: &RenderSettings) -> Self {
+        let symmetry = symmetry_transforms(scene.symmetry);
+        Self {
+            transforms: scene.transforms.iter().collect(),
+            selector: Selector::new(scene, symmetry.len()),
+            symmetry,
+            final_transform: scene.final_transform.as_ref(),
+            palette: &scene.palette,
+            camera: CameraMap::new(scene, settings),
+        }
+    }
+
+    fn transform(&self, index: usize) -> &Transform {
+        match self.transforms.get(index) {
+            Some(t) => t,
+            None => &self.symmetry[index - self.transforms.len()],
+        }
+    }
+
+    /// Ein Worker: `iterations` Schritte des Chaos Game in ein eigenes Histogramm.
+    fn run(&self, iterations: u64, seed: u64, hw: usize, hh: usize) -> (Histogram, u64) {
+        let mut hist = Histogram::new(hw, hh);
+        let mut rng = Rng::new(seed);
+        let mut restarts = 0;
+
+        let mut state = self.fresh_state(&mut rng);
+        for _ in 0..iterations {
+            let i = self.selector.pick(state.last, &mut rng);
+            let t = self.transform(i);
+            state.p = t.apply(state.p);
+            state.color = mix(state.color, t.color, t.color_speed);
+            state.last = Some(i);
+
+            if !state.p.is_finite() || state.p.norm_sqr() > ESCAPE_RADIUS_SQR {
+                restarts += 1;
+                state = self.fresh_state(&mut rng);
+                continue;
+            }
+            if t.opacity <= 0.0 {
+                continue;
+            }
+
+            // Der Final Transform wirkt nur auf die Ausgabe, nicht auf die Kette.
+            let (p, color, opacity) = match self.final_transform {
+                Some(f) => (
+                    f.apply(state.p),
+                    mix(state.color, f.color, f.color_speed),
+                    t.opacity * f.opacity,
+                ),
+                None => (state.p, state.color, t.opacity),
+            };
+
+            if let Some(index) = self.camera.cell_index(p) {
+                let rgb = palette_lookup(self.palette, color);
+                let w = opacity as f32;
+                let cell = &mut hist.cells[index];
+                cell[0] += rgb[0] as f32 * w;
+                cell[1] += rgb[1] as f32 * w;
+                cell[2] += rgb[2] as f32 * w;
+                cell[3] += w;
+            }
+        }
+        (hist, restarts)
+    }
+
+    /// Neuer Zufallspunkt in [-1, 1]², eingeschwungen über [`FUSE`] Schritte.
+    fn fresh_state(&self, rng: &mut Rng) -> ChainState {
+        let mut s = ChainState {
+            p: Point::new(rng.next_signed(), rng.next_signed()),
+            color: rng.next_f64(),
+            last: None,
+        };
+        for _ in 0..FUSE {
+            let i = self.selector.pick(s.last, rng);
+            let t = self.transform(i);
+            s.p = t.apply(s.p);
+            s.color = mix(s.color, t.color, t.color_speed);
+            s.last = Some(i);
+            if !s.p.is_finite() || s.p.norm_sqr() > ESCAPE_RADIUS_SQR {
+                s.p = Point::new(rng.next_signed(), rng.next_signed());
+            }
+        }
+        s
+    }
+}
+
+/// Zustand einer Iterationskette.
+struct ChainState {
+    p: Point,
+    color: f64,
+    /// Zuletzt angewendete Transformation (für Xaos).
+    last: Option<usize>,
+}
+
+/// Farbkoordinate Richtung Ziel verschieben (flam3: `s·color + (1-s)·c`).
+fn mix(current: f64, target: f64, speed: f64) -> f64 {
+    current * (1.0 - speed) + target * speed
+}
+
+/// Palettenfarbe zur Farbkoordinate c ∈ [0, 1]; wie flam3 ohne Interpolation.
+fn palette_lookup(palette: &[[f64; 3]], c: f64) -> [f64; 3] {
+    let last = palette.len() - 1;
+    let i = (c.clamp(0.0, 1.0) * palette.len() as f64) as usize;
+    palette[i.min(last)]
+}
+
+/// Wählt die nächste Transformation nach Gewicht, mit Xaos je nach Vorgänger.
+///
+/// Gespeichert werden kumulierte Gewichte: Für die Gewichte 1, 3, 2 sind das
+/// 1, 4, 6. Eine Zufallszahl r ∈ [0, 6) fällt dann per binärer Suche in genau
+/// einen Abschnitt.
+struct Selector {
+    /// Tabelle ohne Vorgänger (Start der Kette).
+    base: Vec<f64>,
+    /// Eine Tabelle je Vorgänger, nur wenn die Szene Xaos hat.
+    by_previous: Option<Vec<Vec<f64>>>,
+}
+
+impl Selector {
+    fn new(scene: &Scene, extra_symmetry: usize) -> Self {
+        let n = scene.transforms.len();
+        // Symmetrie-Transformationen haben Gewicht 1 und Xaos-Faktor 1.
+        let weights: Vec<f64> = scene
+            .transforms
+            .iter()
+            .map(|t| t.weight)
+            .chain(std::iter::repeat_n(1.0, extra_symmetry))
+            .collect();
+
+        let by_previous = scene.xaos.as_ref().map(|xaos| {
+            (0..weights.len())
+                .map(|from| {
+                    let row: Vec<f64> = weights
+                        .iter()
+                        .enumerate()
+                        .map(|(to, w)| {
+                            let factor = if from < n && to < n {
+                                xaos[from][to]
+                            } else {
+                                1.0
+                            };
+                            w * factor
+                        })
+                        .collect();
+                    // Eine Zeile nur aus Nullen würde die Kette anhalten;
+                    // dann gelten wie am Start die normalen Gewichte.
+                    if row.iter().sum::<f64>() > 0.0 {
+                        cumulative(&row)
+                    } else {
+                        cumulative(&weights)
+                    }
+                })
+                .collect()
+        });
+
+        Self {
+            base: cumulative(&weights),
+            by_previous,
+        }
+    }
+
+    fn pick(&self, previous: Option<usize>, rng: &mut Rng) -> usize {
+        let table = match (previous, &self.by_previous) {
+            (Some(p), Some(rows)) => &rows[p],
+            _ => &self.base,
+        };
+        let total = *table.last().expect("mindestens eine Transformation");
+        let r = rng.next_f64() * total;
+        // Erste Stelle, an der die kumulierte Summe größer als r ist.
+        table.partition_point(|&c| c <= r).min(table.len() - 1)
+    }
+}
+
+fn cumulative(weights: &[f64]) -> Vec<f64> {
+    // `scan` ist wie `fold`, gibt aber jeden Zwischenstand aus.
+    weights
+        .iter()
+        .scan(0.0, |sum, w| {
+            *sum += w;
+            Some(*sum)
+        })
+        .collect()
+}
+
+/// Rechnet Weltkoordinaten in Histogramm-Zellen um, wie flam3: Drehung um die
+/// Bildmitte gegen den Uhrzeigersinn, y wächst nach unten (Bildzeilen).
+struct CameraMap {
+    center: Point,
+    cos: f64,
+    sin: f64,
+    /// Linke obere Ecke in Weltkoordinaten (nach der Drehung).
+    corner: Point,
+    /// Histogramm-Zellen pro Welteinheit.
+    cells_per_unit: f64,
+    width: usize,
+    height: usize,
+}
+
+impl CameraMap {
+    fn new(scene: &Scene, settings: &RenderSettings) -> Self {
+        let (width, height) = settings.histogram_size();
+        let cells_per_unit = width as f64 / scene.camera.width;
+        let center = scene.camera.center;
+        let (sin, cos) = scene.camera.rotation.to_radians().sin_cos();
+        Self {
+            center,
+            cos,
+            sin,
+            corner: Point::new(
+                center.x - width as f64 / cells_per_unit / 2.0,
+                center.y - height as f64 / cells_per_unit / 2.0,
+            ),
+            cells_per_unit,
+            width,
+            height,
+        }
+    }
+
+    fn cell_index(&self, p: Point) -> Option<usize> {
+        let dx = p.x - self.center.x;
+        let dy = p.y - self.center.y;
+        let x = dx * self.cos - dy * self.sin + self.center.x;
+        let y = dx * self.sin + dy * self.cos + self.center.y;
+        let col = ((x - self.corner.x) * self.cells_per_unit).floor();
+        let row = ((y - self.corner.y) * self.cells_per_unit).floor();
+        // Negative Werte und NaN fallen hier heraus, bevor wir nach usize wandeln.
+        if col >= 0.0 && row >= 0.0 && col < self.width as f64 && row < self.height as f64 {
+            Some(row as usize * self.width + col as usize)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sierpinski() -> Scene {
+        serde_json::from_str(include_str!("../../../examples/sierpinski.json")).unwrap()
+    }
+
+    fn small() -> RenderSettings {
+        RenderSettings {
+            width: 64,
+            height: 64,
+            oversample: 1,
+            quality: 20.0,
+            ..RenderSettings::default()
+        }
+    }
+
+    #[test]
+    fn every_iteration_hits_for_sierpinski() {
+        // Das Dreieck liegt ganz im Bild, also landet jeder Punkt im Histogramm.
+        let out = render(&sierpinski(), &small());
+        assert_eq!(out.restarts, 0);
+        assert_eq!(out.histogram.total_hits() as u64, out.iterations);
+    }
+
+    #[test]
+    fn same_seed_same_histogram() {
+        let a = render(&sierpinski(), &small());
+        let b = render(&sierpinski(), &small());
+        assert_eq!(a.histogram, b.histogram);
+    }
+
+    #[test]
+    fn upper_right_half_stays_empty() {
+        // Das Sierpinski-Dreieck mit Ecken (0,0), (1,0), (0,1) liegt unterhalb
+        // der Diagonale x + y = 1. Zellen klar darüber bleiben leer.
+        let settings = small();
+        let out = render(&sierpinski(), &settings);
+        let map = CameraMap::new(&sierpinski(), &settings);
+        let empty = map.cell_index(Point::new(0.9, 0.9)).unwrap();
+        let full = map.cell_index(Point::new(0.02, 0.02)).unwrap();
+        assert_eq!(out.histogram.cells[empty][3], 0.0);
+        assert!(out.histogram.cells[full][3] > 0.0);
+    }
+
+    #[test]
+    fn xaos_zero_blocks_transition() {
+        // Xaos verbietet 0 → 0 und 1 → 1, also wechseln sich die beiden
+        // Transformationen ab. Mit Selector direkt geprüft.
+        let mut scene = sierpinski();
+        scene.transforms.truncate(2);
+        scene.xaos = Some(vec![vec![0.0, 1.0], vec![1.0, 0.0]]);
+        let selector = Selector::new(&scene, 0);
+        let mut rng = Rng::new(3);
+        for _ in 0..1000 {
+            assert_eq!(selector.pick(Some(0), &mut rng), 1);
+            assert_eq!(selector.pick(Some(1), &mut rng), 0);
+        }
+    }
+
+    #[test]
+    fn selector_follows_weights() {
+        let mut scene = sierpinski();
+        scene.transforms[0].weight = 3.0; // 3 : 1 : 1
+        let selector = Selector::new(&scene, 0);
+        let mut rng = Rng::new(9);
+        let n = 50_000;
+        let first = (0..n)
+            .filter(|_| selector.pick(None, &mut rng) == 0)
+            .count();
+        let share = first as f64 / f64::from(n);
+        assert!((share - 0.6).abs() < 0.02, "Anteil {share}");
+    }
+
+    #[test]
+    fn camera_rotation_is_counter_clockwise() {
+        let mut scene = sierpinski();
+        scene.camera.center = Point::ORIGIN;
+        scene.camera.width = 2.0;
+        scene.camera.rotation = 90.0;
+        let settings = RenderSettings {
+            width: 100,
+            height: 100,
+            oversample: 1,
+            ..RenderSettings::default()
+        };
+        let map = CameraMap::new(&scene, &settings);
+        // (0.5, 0) wird um 90° zu (0, 0.5) gedreht: Spalte Mitte, Zeile unten.
+        let i = map.cell_index(Point::new(0.5, 0.0)).unwrap();
+        assert_eq!((i % 100, i / 100), (50, 75));
+    }
+}
