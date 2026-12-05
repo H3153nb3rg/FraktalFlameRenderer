@@ -1,0 +1,14 @@
+<flames name="Testdaten">
+  <!-- Sierpinski-Variante; Transformation 0 ist eine Vierteldrehung,
+       damit die Reihenfolge der coefs geprüft wird. -->
+  <flame name="sierpinski" size="800 600" center="0 0" scale="200" zoom="1"
+         rotate="0" brightness="4" gamma="4" vibrancy="1" background="0 0 0">
+    <xform weight="0.5" color="0" color_speed="0.5" linear="1" coefs="0 1 -1 0 0 0"/>
+    <xform weight="0.5" color="0.5" linear="1" coefs="0.5 0 0 0.5 0.5 0"/>
+    <xform weight="0.5" color="1" linear="1" coefs="0.5 0 0 0.5 0 0.5"/>
+    <palette count="4" format="RGB">
+      FF000000FF00
+      0000FFFFFFFF
+    </palette>
+  </flame>
+</flames>

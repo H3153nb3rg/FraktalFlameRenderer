@@ -7,7 +7,7 @@ nichtlinearen Variationen), gebaut für **großformatige Drucke** bis A2 bei
 Geschrieben in **Rust**, gerendert auf der GPU über **wgpu**
 (DirectX 12, Vulkan, Metal), Oberfläche mit **egui**. Lizenz: GPL-3.0.
 
-> Status: Phase 0 hat begonnen. Es gibt das Szenenmodell, die ersten
+> Status: Phase 0 hat begonnen. Es gibt das Szenenmodell, den .flame-Import, die ersten
 > Variationen und einen Kommandozeilen-Prüfer; gerendert wird noch nicht.
 
 ## Aufbau
@@ -29,6 +29,7 @@ Voraussetzung ist eine aktuelle stabile Rust-Toolchain (`rustup`).
 cargo build --workspace
 cargo test --workspace
 cargo run -p flame-cli -- examples/sierpinski.json
+cargo run -p flame-cli -- crates/flame-core/tests/data/features.flame
 ```
 
 Vor einem Pull Request bitte zusätzlich:

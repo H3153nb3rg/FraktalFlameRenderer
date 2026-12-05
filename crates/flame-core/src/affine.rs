@@ -40,6 +40,37 @@ impl Affine {
         }
     }
 
+    /// Übernimmt die sechs Werte eines flam3-Attributs `coefs` oder `post`.
+    ///
+    /// flam3 speichert `coefs="a b c d e f"` spaltenweise und rechnet
+    /// `x' = a·x + c·y + e`, `y' = b·x + d·y + f`
+    /// (flam3 `parser.c`, `parse_xform_xml`, und `variations.c`, `apply_xform`).
+    /// Die Werte b und c landen deshalb über Kreuz in unserer Darstellung.
+    pub const fn from_flam3(coefs: [f64; 6]) -> Self {
+        let [a, b, c, d, e, f] = coefs;
+        Self {
+            a,
+            b: c,
+            c: e,
+            d: b,
+            e: d,
+            f,
+        }
+    }
+
+    /// Drehung um den Ursprung, Winkel im Bogenmaß gegen den Uhrzeigersinn.
+    pub fn rotation(angle: f64) -> Self {
+        let (s, c) = angle.sin_cos();
+        Self {
+            a: c,
+            b: -s,
+            c: 0.0,
+            d: s,
+            e: c,
+            f: 0.0,
+        }
+    }
+
     pub fn apply(&self, p: Point) -> Point {
         Point::new(
             self.a * p.x + self.b * p.y + self.c,
@@ -62,6 +93,20 @@ mod tests {
     fn identity_keeps_point() {
         let p = Point::new(0.3, -1.7);
         assert_eq!(Affine::IDENTITY.apply(p), p);
+    }
+
+    #[test]
+    fn flam3_coefs_are_column_major() {
+        // coefs="a b c d e f" = "1 2 3 4 5 6": x' = 1x + 3y + 5, y' = 2x + 4y + 6
+        let m = Affine::from_flam3([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(m.apply(Point::new(1.0, 0.0)), Point::new(6.0, 8.0));
+        assert_eq!(m.apply(Point::new(0.0, 1.0)), Point::new(8.0, 10.0));
+    }
+
+    #[test]
+    fn rotation_quarter_turn() {
+        let q = Affine::rotation(std::f64::consts::FRAC_PI_2).apply(Point::new(1.0, 0.0));
+        assert!(q.x.abs() < 1e-12 && (q.y - 1.0).abs() < 1e-12);
     }
 
     #[test]

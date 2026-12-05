@@ -17,7 +17,8 @@ pub const FORMAT_VERSION: u32 = 1;
 /// von Variationen, optionale Post-Affine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Transform {
-    /// Auswahlwahrscheinlichkeit im Chaos Game (relativ, muss > 0 sein).
+    /// Auswahlwahrscheinlichkeit im Chaos Game (relativ, ≥ 0; 0 heißt: wird
+    /// nur über Xaos oder gar nicht gewählt, wie in flam3).
     pub weight: f64,
     /// Farbkoordinate in [0, 1] auf der Palette.
     pub color: f64,
@@ -95,6 +96,11 @@ pub struct Scene {
     /// wenn zuletzt Transformation i angewendet wurde. Fehlt sie, gilt 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xaos: Option<Vec<Vec<f64>>>,
+    /// Symmetrie wie in flam3: 0 oder 1 = keine, n > 1 = n-fache Drehung,
+    /// n < 0 = Spiegelung plus |n|-fache Drehung. Wird erst beim Rendern
+    /// mit [`symmetry_transforms`] aufgefaltet, damit sie beim Speichern erhalten bleibt.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub symmetry: i32,
     /// Palette als lineare RGB-Werte in [0, 1]; mindestens ein Eintrag.
     pub palette: Vec<[f64; 3]>,
     #[serde(default)]
@@ -105,7 +111,8 @@ pub struct Scene {
 pub enum SceneError {
     UnsupportedVersion(u32),
     NoTransforms,
-    NonPositiveWeight { index: usize },
+    InvalidWeight { index: usize },
+    ZeroTotalWeight,
     XaosShape { expected: usize },
     EmptyPalette,
     InvalidCamera,
@@ -119,9 +126,13 @@ impl fmt::Display for SceneError {
                 "Szenenformat Version {v} wird nicht unterstützt (erwartet {FORMAT_VERSION})"
             ),
             Self::NoTransforms => write!(f, "Szene enthält keine Transformationen"),
-            Self::NonPositiveWeight { index } => {
-                write!(f, "Transformation {index} hat kein positives Gewicht")
+            Self::InvalidWeight { index } => {
+                write!(
+                    f,
+                    "Transformation {index} hat ein negatives oder ungültiges Gewicht"
+                )
             }
+            Self::ZeroTotalWeight => write!(f, "Alle Transformationen haben Gewicht 0"),
             Self::XaosShape { expected } => {
                 write!(f, "Xaos-Matrix muss {expected}×{expected} groß sein")
             }
@@ -142,8 +153,15 @@ impl Scene {
         if self.transforms.is_empty() {
             return Err(SceneError::NoTransforms);
         }
-        if let Some(index) = self.transforms.iter().position(|t| t.weight <= 0.0) {
-            return Err(SceneError::NonPositiveWeight { index });
+        if let Some(index) = self
+            .transforms
+            .iter()
+            .position(|t| !(t.weight.is_finite() && t.weight >= 0.0))
+        {
+            return Err(SceneError::InvalidWeight { index });
+        }
+        if self.transforms.iter().all(|t| t.weight == 0.0) {
+            return Err(SceneError::ZeroTotalWeight);
         }
         if let Some(xaos) = &self.xaos {
             let n = self.transforms.len();
@@ -159,6 +177,55 @@ impl Scene {
         }
         Ok(())
     }
+}
+
+fn is_zero(v: &i32) -> bool {
+    *v == 0
+}
+
+/// Erzeugt die zusätzlichen Transformationen einer Symmetrie, so wie flam3
+/// sie in `flam3_add_symmetry` (flam3.c) anhängt: lineare Abbildungen mit
+/// Gewicht 1, Farbgeschwindigkeit 0 und voller Deckkraft.
+///
+/// Diese Transformationen haben keine eigene Xaos-Zeile; beim Rendern gilt
+/// für sie und zu ihnen der Xaos-Faktor 1.
+pub fn symmetry_transforms(symmetry: i32) -> Vec<Transform> {
+    let symmetric = |pre: Affine, color: f64| Transform {
+        weight: 1.0,
+        color,
+        color_speed: 0.0,
+        opacity: 1.0,
+        pre,
+        variations: vec![WeightedVariation {
+            kind: crate::Variation::Linear,
+            weight: 1.0,
+        }],
+        post: None,
+    };
+
+    if symmetry == 0 || symmetry == 1 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if symmetry < 0 {
+        // Spiegelung an der y-Achse: x' = -x
+        let mirror = Affine {
+            a: -1.0,
+            ..Affine::IDENTITY
+        };
+        out.push(symmetric(mirror, 1.0));
+    }
+    let order = symmetry.unsigned_abs();
+    let step = 2.0 * std::f64::consts::PI / f64::from(order);
+    for k in 1..order {
+        let color = if order < 3 {
+            0.0
+        } else {
+            (f64::from(k) - 1.0) / (f64::from(order) - 2.0)
+        };
+        out.push(symmetric(Affine::rotation(step * f64::from(k)), color));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -191,6 +258,34 @@ mod tests {
         let scene = example();
         let p = scene.transforms[1].apply(Point::new(1.0, 1.0));
         assert_eq!(p, Point::new(1.0, 0.5));
+    }
+
+    #[test]
+    fn zero_weight_is_allowed_but_not_all() {
+        let mut scene = example();
+        scene.transforms[0].weight = 0.0;
+        scene.validate().unwrap();
+        for t in &mut scene.transforms {
+            t.weight = 0.0;
+        }
+        assert_eq!(scene.validate(), Err(SceneError::ZeroTotalWeight));
+    }
+
+    #[test]
+    fn symmetry_counts_match_flam3() {
+        assert!(symmetry_transforms(0).is_empty());
+        assert!(symmetry_transforms(1).is_empty());
+        assert_eq!(symmetry_transforms(4).len(), 3);
+        // Spiegelung plus 2 Drehungen
+        assert_eq!(symmetry_transforms(-3).len(), 3);
+    }
+
+    #[test]
+    fn symmetry_rotates_counter_clockwise() {
+        let quarter = &symmetry_transforms(4)[0];
+        let q = quarter.apply(Point::new(1.0, 0.0));
+        assert!(q.x.abs() < 1e-12 && (q.y - 1.0).abs() < 1e-12);
+        assert_eq!(quarter.opacity, 1.0);
     }
 
     #[test]
