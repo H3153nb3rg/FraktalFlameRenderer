@@ -8,21 +8,25 @@
 //! 1. Pro Histogramm-Zelle mit `a` Treffern und Farbsumme `rgb`:
 //!    `ls = k1 · ln(1 + a·k2) / a`, damit werden `rgb` und `a` multipliziert.
 //!    `k2` normiert auf die Iterationen pro Fläche, `k1` ist die Helligkeit.
-//! 2. Oversampling: Je `os × os` Zellen werden zu einem Pixel gemittelt.
+//!    Gleichzeitig verteilt die Dichteschätzung ([`crate::density`]) dünn
+//!    besetzte Zellen auf ihre Nachbarn.
+//! 2. Ein Gauß-Filter ([`SpatialFilter`]) fasst je `os × os` Zellen (plus
+//!    etwas Rand) zu einem Ausgabepixel zusammen.
 //! 3. Gamma: Die Dichte `a` wird zu `alpha = a^(1/gamma)`, unterhalb von
 //!    `gamma_threshold` linear angenähert, damit dunkle Bereiche nicht rauschen.
 //! 4. Vibrancy mischt zwei Arten, Gamma auf Farbe anzuwenden: gemeinsam über
 //!    die Dichte (satte Farben) oder je Kanal (wie ein normales Gamma).
 //! 5. Wo `alpha < 1` ist, scheint der Hintergrund durch.
 //!
-//! Nicht übernommen: flam3s „highlight power“ (Standard dort: aus) und
-//! Filter außer dem einfachen Mittelwert. Ein besserer Rekonstruktionsfilter
-//! kommt später, zusammen mit der Dichte-Schätzung.
+//! Nicht übernommen: flam3s „highlight power“ (Standard dort: aus), andere
+//! Filterformen als Gauß und der Modus „early clip“.
 
 use rayon::prelude::*;
 
 use crate::Scene;
-use crate::render::{Histogram, RenderSettings};
+use crate::density::{self, LogScale};
+use crate::filter::{DensityKernels, SpatialFilter};
+use crate::render::{Geometry, Histogram, RenderSettings};
 
 /// Fertiges Bild mit linearen Werten von 0 bis 1, Zeile für Zeile.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,22 +36,31 @@ pub struct Image {
     pub pixels: Vec<[f32; 3]>,
 }
 
-/// Wendet das Tone Mapping der Szene auf ein Histogramm an.
+/// Wendet Dichteschätzung, Filter und Tone Mapping der Szene auf ein
+/// Histogramm an.
 pub fn tone_map(hist: &Histogram, scene: &Scene, settings: &RenderSettings) -> Image {
+    let geo = Geometry::new(scene, settings);
+    assert_eq!((hist.width, hist.height), geo.histogram_size());
+    let os = geo.oversample;
+    let (width, height) = (geo.width, geo.height);
     let tm = &scene.tone_map;
-    let os = settings.oversample as usize;
-    let (width, height) = (settings.width as usize, settings.height as usize);
-    assert_eq!((hist.width, hist.height), (width * os, height * os));
 
-    // Fläche des Bildausschnitts in Welteinheiten².
+    // Schritt 1: log-skalieren und Dichteschätzung.
+    // Fläche des Bildausschnitts in Welteinheiten² (ohne Rand).
     let area = scene.camera.width * scene.camera.width * height as f64 / width as f64;
-    let k1 = tm.brightness * 268.0 / 256.0;
-    let k2 = (os * os) as f64 / (area * settings.quality);
+    let scale = LogScale {
+        k1: tm.brightness * 268.0 / 256.0,
+        k2: (os * os) as f64 / (area * settings.quality),
+    };
+    let kernels = DensityKernels::new(&scene.filter, os);
+    let accum = density::estimate(hist, kernels.as_ref(), os, scale);
+
+    // Schritt 2: Rekonstruktionsfilter. Der Kern für Pixel (x, y) beginnt
+    // `offset` Zellen vor dessen erster Zelle, damit er mittig liegt.
+    let filter = SpatialFilter::new(scene.filter.spatial_radius, os);
+    let offset = geo.gutter - (filter.size - os) / 2;
 
     let g = 1.0 / tm.gamma;
-    let background = tm.background;
-    let samples = (os * os) as f64;
-
     let mut pixels = vec![[0.0f32; 3]; width * height];
 
     // `par_chunks_mut` gibt jedem Thread eigene Bildzeilen zum Beschreiben.
@@ -57,23 +70,18 @@ pub fn tone_map(hist: &Histogram, scene: &Scene, settings: &RenderSettings) -> I
         .enumerate()
         .for_each(|(y, row)| {
             for (x, pixel) in row.iter_mut().enumerate() {
-                // Schritt 1 und 2: log-skalieren und os×os Zellen mitteln.
                 let mut acc = [0.0f64; 4];
-                for sy in 0..os {
-                    let start = (y * os + sy) * hist.width + x * os;
-                    for cell in &hist.cells[start..start + os] {
-                        let a = f64::from(cell[3]);
-                        if a <= 0.0 {
-                            continue;
-                        }
-                        let ls = k1 * (a * k2).ln_1p() / a;
-                        for k in 0..4 {
-                            acc[k] += f64::from(cell[k]) * ls;
+                for fy in 0..filter.size {
+                    let start = (offset + y * os + fy) * accum.width + offset + x * os;
+                    let cells = &accum.cells[start..start + filter.size];
+                    let coefs = &filter.coefs[fy * filter.size..(fy + 1) * filter.size];
+                    for (cell, &k) in cells.iter().zip(coefs) {
+                        for c in 0..4 {
+                            acc[c] += k * f64::from(cell[c]);
                         }
                     }
                 }
-                let acc = acc.map(|v| v / samples);
-                *pixel = finish_pixel(acc, g, tm.gamma_threshold, tm.vibrancy, background);
+                *pixel = finish_pixel(acc, g, tm.gamma_threshold, tm.vibrancy, tm.background);
             }
         });
 
@@ -145,7 +153,7 @@ mod tests {
         let mut scene = scene();
         scene.tone_map.background = [0.25, 0.5, 1.0];
         let s = settings();
-        let (w, h) = s.histogram_size();
+        let (w, h) = Geometry::new(&scene, &s).histogram_size();
         let image = tone_map(&Histogram::new(w, h), &scene, &s);
         assert_eq!(image.pixels.len(), 8);
         assert!(image.pixels.iter().all(|p| *p == [0.25, 0.5, 1.0]));
@@ -153,9 +161,14 @@ mod tests {
 
     #[test]
     fn more_hits_are_brighter_but_saturate() {
-        let scene = scene();
+        // Ohne Filter, damit jeder Pixel nur seine eigenen Zellen sieht.
+        let mut scene = scene();
+        scene.filter.spatial_radius = 0.0;
+        scene.filter.estimator_radius = 0.0;
         let s = settings();
-        let (w, h) = s.histogram_size();
+        let geo = Geometry::new(&scene, &s);
+        assert_eq!(geo.gutter, 0);
+        let (w, h) = geo.histogram_size();
         let mut hist = Histogram::new(w, h);
         // Pixel (0,0): ein weißer Treffer, Pixel (1,0): zwei, Pixel (2,0):
         // sehr viele. Jeweils nur in der linken oberen Oversampling-Zelle.
@@ -166,6 +179,26 @@ mod tests {
         let v: Vec<f32> = image.pixels[..3].iter().map(|p| p[0]).collect();
         assert!(0.0 < v[0] && v[0] < v[1] && v[1] <= v[2], "{v:?}");
         assert_eq!(v[2], 1.0, "sehr viele Treffer sind voll gesättigt");
+    }
+
+    #[test]
+    fn uniform_histogram_gives_uniform_image() {
+        // Mit Standardfiltern: Dank Rand ist auch der Bildrand nicht dunkler.
+        let scene = scene();
+        let s = RenderSettings {
+            width: 12,
+            height: 8,
+            ..settings()
+        };
+        let (w, h) = Geometry::new(&scene, &s).histogram_size();
+        let mut hist = Histogram::new(w, h);
+        hist.cells.fill([3.0, 3.0, 3.0, 3.0]);
+        let image = tone_map(&hist, &scene, &s);
+        let first = image.pixels[0][0];
+        assert!(first > 0.0);
+        for p in &image.pixels {
+            assert!((p[0] - first).abs() < 1e-4, "{} vs {first}", p[0]);
+        }
     }
 
     #[test]

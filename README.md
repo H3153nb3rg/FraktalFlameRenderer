@@ -44,6 +44,13 @@ cargo run --release -p flame-cli -- render --help
 1000 und mehr für ein sauberes Bild. Der CPU-Renderer ist die Referenz zum
 Lernen und Vergleichen; für A2-Drucke ist später die GPU zuständig.
 
+Die Dichteschätzung (wie in flam3) glättet dünn besetzte Bereiche, sodass
+schon wenige Iterationen ein ruhiges Bild ergeben. Radius und Filter stehen
+in der Szene (`filter`) bzw. in der .flame-Datei und lassen sich mit
+`--estimator-radius` (0 = aus) und `--filter-radius` überschreiben.
+
+![Ohne (links) und mit Dichteschätzung (rechts), oben 20, unten 500 Iterationen pro Pixel](examples/dichteschaetzung-vergleich.png)
+
 Vor einem Pull Request bitte zusätzlich:
 
 ```sh

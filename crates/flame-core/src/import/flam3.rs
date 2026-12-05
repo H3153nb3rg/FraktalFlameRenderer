@@ -20,7 +20,7 @@ use std::fmt;
 
 use roxmltree::{Document, Node};
 
-use crate::scene::{Camera, FORMAT_VERSION, ToneMap};
+use crate::scene::{Camera, FORMAT_VERSION, Filter, ToneMap};
 use crate::{Affine, Point, Scene, SceneError, Transform, Variation, WeightedVariation};
 
 /// Eine importierte Flame: die Szene plus Bericht über alles, was dabei
@@ -172,6 +172,19 @@ fn parse_flame(node: Node) -> Result<ImportedFlame, ImportError> {
             None => defaults.background,
         },
     };
+    let fd = Filter::default();
+    let filter = Filter {
+        spatial_radius: attr_f64(node, "filter")?.unwrap_or(fd.spatial_radius),
+        estimator_radius: attr_f64(node, "estimator_radius")?.unwrap_or(fd.estimator_radius),
+        estimator_minimum: attr_f64(node, "estimator_minimum")?.unwrap_or(fd.estimator_minimum),
+        estimator_curve: attr_f64(node, "estimator_curve")?.unwrap_or(fd.estimator_curve),
+    };
+    if node
+        .attribute("filter_shape")
+        .is_some_and(|v| v != "gaussian")
+    {
+        report.note("Nur der Gauß-Filter wird unterstützt, filter_shape wird ignoriert");
+    }
     if node.attribute("highlight_power").is_some() {
         report.note("highlight_power wird noch nicht unterstützt und ignoriert");
     }
@@ -213,7 +226,7 @@ fn parse_flame(node: Node) -> Result<ImportedFlame, ImportError> {
     }
 
     let palette = finish_palette(palette, &mut report);
-    let scene = to_scene(
+    let mut scene = to_scene(
         &name,
         Camera {
             center: Point::new(center[0], center[1]),
@@ -227,6 +240,7 @@ fn parse_flame(node: Node) -> Result<ImportedFlame, ImportError> {
         tone_map,
         &mut report,
     );
+    scene.filter = filter;
     scene
         .validate()
         .map_err(|error| ImportError::InvalidScene {
@@ -475,6 +489,8 @@ fn to_scene(
         symmetry,
         palette,
         tone_map,
+        // Wird vom Aufrufer gesetzt, siehe `parse_flame`.
+        filter: Filter::default(),
     }
 }
 
@@ -690,6 +706,28 @@ mod tests {
         assert_eq!(f.size, (800, 600));
         // 800 px / (200 px pro Einheit · 2^1) = 2 Einheiten
         assert!((f.scene.camera.width - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn filter_attributes_are_read_with_flam3_defaults() {
+        let xml = r#"<flame filter="1.5" estimator_radius="5" estimator_curve="0.6">
+            <xform weight="1" linear="1" coefs="1 0 0 1 0 0"/>
+            <color index="0" rgb="255 255 255"/></flame>"#;
+        let f = &parse_flam3(xml).unwrap()[0];
+        assert_eq!(
+            f.scene.filter,
+            Filter {
+                spatial_radius: 1.5,
+                estimator_radius: 5.0,
+                estimator_minimum: 0.0,
+                estimator_curve: 0.6,
+            }
+        );
+        // Ohne Attribute gelten die flam3-Standardwerte.
+        assert_eq!(
+            parse_flam3(BASIC).unwrap()[0].scene.filter,
+            Filter::default()
+        );
     }
 
     #[test]

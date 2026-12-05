@@ -17,6 +17,7 @@
 
 use rayon::prelude::*;
 
+use crate::filter::{DensityKernels, SpatialFilter};
 use crate::rng::Rng;
 use crate::scene::symmetry_transforms;
 use crate::{Point, Scene, Transform};
@@ -59,15 +60,50 @@ impl Default for RenderSettings {
 }
 
 impl RenderSettings {
-    pub fn histogram_size(&self) -> (usize, usize) {
-        (
-            (self.width * self.oversample) as usize,
-            (self.height * self.oversample) as usize,
-        )
-    }
-
     pub fn total_iterations(&self) -> u64 {
         (self.quality * f64::from(self.width) * f64::from(self.height)) as u64
+    }
+}
+
+/// Lage des Histogramms: Bild in Oversampling-Auflösung plus ein Rand
+/// („gutter“) ringsum. Der Rand fängt Punkte knapp außerhalb des Bildes auf,
+/// damit Dichteschätzung und Filter am Bildrand dieselben Daten sehen wie in
+/// der Mitte. Ohne ihn würden die Ränder dunkler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Geometry {
+    /// Ausgabegröße in Pixeln.
+    pub width: usize,
+    pub height: usize,
+    pub oversample: usize,
+    /// Breite des Randes in Histogramm-Zellen, auf jeder Seite.
+    pub gutter: usize,
+}
+
+impl Geometry {
+    /// Randbreite wie flam3: so viel, wie der breiteste Filter über den
+    /// Bildrand hinausgreift.
+    pub fn new(scene: &Scene, settings: &RenderSettings) -> Self {
+        let os = settings.oversample as usize;
+        let spatial = (SpatialFilter::size_for(scene.filter.spatial_radius, os) - os) / 2;
+        let density = match DensityKernels::new(&scene.filter, os) {
+            // `+ os - 1` für die Zählung der Nachbarschaft am Rand.
+            Some(k) => k.max_half() + os - 1,
+            None => 0,
+        };
+        Self {
+            width: settings.width as usize,
+            height: settings.height as usize,
+            oversample: os,
+            gutter: spatial.max(density),
+        }
+    }
+
+    /// Größe des Histogramms in Zellen (Breite, Höhe).
+    pub fn histogram_size(&self) -> (usize, usize) {
+        (
+            self.width * self.oversample + 2 * self.gutter,
+            self.height * self.oversample + 2 * self.gutter,
+        )
     }
 }
 
@@ -117,6 +153,7 @@ impl Histogram {
 #[derive(Debug, Clone)]
 pub struct RenderOutput {
     pub histogram: Histogram,
+    pub geometry: Geometry,
     pub iterations: u64,
     /// Neu gestartete Punkte, weil sie entlaufen oder ungültig waren.
     pub restarts: u64,
@@ -127,7 +164,8 @@ pub struct RenderOutput {
 /// Rendert das Histogramm einer Szene. Die Szene sollte vorher mit
 /// [`Scene::validate`] geprüft sein.
 pub fn render(scene: &Scene, settings: &RenderSettings) -> RenderOutput {
-    let (hw, hh) = settings.histogram_size();
+    let geometry = Geometry::new(scene, settings);
+    let (hw, hh) = geometry.histogram_size();
     let workers = worker_count(settings, hw, hh);
     let total = settings.total_iterations();
 
@@ -136,7 +174,7 @@ pub fn render(scene: &Scene, settings: &RenderSettings) -> RenderOutput {
     let per_worker = total / workers as u64;
     let remainder = total % workers as u64;
 
-    let plan = Plan::new(scene, settings);
+    let plan = Plan::new(scene, &geometry);
 
     // `into_par_iter` verteilt die Worker-Nummern auf die Threads von rayon.
     // Jeder Worker liefert ein eigenes Histogramm, `collect` sammelt sie in
@@ -159,6 +197,7 @@ pub fn render(scene: &Scene, settings: &RenderSettings) -> RenderOutput {
 
     RenderOutput {
         histogram,
+        geometry,
         iterations: total,
         restarts,
         workers,
@@ -183,7 +222,7 @@ struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    fn new(scene: &'a Scene, settings: &RenderSettings) -> Self {
+    fn new(scene: &'a Scene, geometry: &Geometry) -> Self {
         let symmetry = symmetry_transforms(scene.symmetry);
         Self {
             transforms: scene.transforms.iter().collect(),
@@ -191,7 +230,7 @@ impl<'a> Plan<'a> {
             symmetry,
             final_transform: scene.final_transform.as_ref(),
             palette: &scene.palette,
-            camera: CameraMap::new(scene, settings),
+            camera: CameraMap::new(scene, geometry),
         }
     }
 
@@ -382,9 +421,10 @@ struct CameraMap {
 }
 
 impl CameraMap {
-    fn new(scene: &Scene, settings: &RenderSettings) -> Self {
-        let (width, height) = settings.histogram_size();
-        let cells_per_unit = width as f64 / scene.camera.width;
+    fn new(scene: &Scene, geometry: &Geometry) -> Self {
+        let (width, height) = geometry.histogram_size();
+        // Maßstab aus der Bildbreite ohne Rand; der Rand liegt außerhalb.
+        let cells_per_unit = (geometry.width * geometry.oversample) as f64 / scene.camera.width;
         let center = scene.camera.center;
         let (sin, cos) = scene.camera.rotation.to_radians().sin_cos();
         Self {
@@ -425,6 +465,14 @@ mod tests {
         serde_json::from_str(include_str!("../../../examples/sierpinski.json")).unwrap()
     }
 
+    /// Ohne Filter, damit das Histogramm keinen Rand hat und Zellen leicht
+    /// nachzurechnen sind.
+    fn unfiltered(mut scene: Scene) -> Scene {
+        scene.filter.spatial_radius = 0.0;
+        scene.filter.estimator_radius = 0.0;
+        scene
+    }
+
     fn small() -> RenderSettings {
         RenderSettings {
             width: 64,
@@ -454,13 +502,25 @@ mod tests {
     fn upper_right_half_stays_empty() {
         // Das Sierpinski-Dreieck mit Ecken (0,0), (1,0), (0,1) liegt unterhalb
         // der Diagonale x + y = 1. Zellen klar darüber bleiben leer.
-        let settings = small();
-        let out = render(&sierpinski(), &settings);
-        let map = CameraMap::new(&sierpinski(), &settings);
+        let scene = unfiltered(sierpinski());
+        let out = render(&scene, &small());
+        let map = CameraMap::new(&scene, &out.geometry);
         let empty = map.cell_index(Point::new(0.9, 0.9)).unwrap();
         let full = map.cell_index(Point::new(0.02, 0.02)).unwrap();
         assert_eq!(out.histogram.cells[empty][3], 0.0);
         assert!(out.histogram.cells[full][3] > 0.0);
+    }
+
+    #[test]
+    fn gutter_surrounds_the_image() {
+        let scene = sierpinski(); // Standardfilter: Radius 9, os 1
+        let g = Geometry::new(&scene, &small());
+        assert_eq!(g.gutter, 9);
+        assert_eq!(g.histogram_size(), (64 + 18, 64 + 18));
+        // Die Bildmitte bleibt die Mitte des Histogramms.
+        let map = CameraMap::new(&scene, &g);
+        let i = map.cell_index(scene.camera.center).unwrap();
+        assert_eq!((i % 82, i / 82), (41, 41));
     }
 
     #[test]
@@ -494,7 +554,7 @@ mod tests {
 
     #[test]
     fn camera_rotation_is_counter_clockwise() {
-        let mut scene = sierpinski();
+        let mut scene = unfiltered(sierpinski());
         scene.camera.center = Point::ORIGIN;
         scene.camera.width = 2.0;
         scene.camera.rotation = 90.0;
@@ -504,7 +564,7 @@ mod tests {
             oversample: 1,
             ..RenderSettings::default()
         };
-        let map = CameraMap::new(&scene, &settings);
+        let map = CameraMap::new(&scene, &Geometry::new(&scene, &settings));
         // (0.5, 0) wird um 90° zu (0, 0.5) gedreht: Spalte Mitte, Zeile unten.
         let i = map.cell_index(Point::new(0.5, 0.0)).unwrap();
         assert_eq!((i % 100, i / 100), (50, 75));
