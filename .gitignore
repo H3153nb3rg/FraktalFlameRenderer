@@ -4,3 +4,4 @@
 *.tiff
 *.exr
 !examples/**/*.png
+!crates/flame-core/tests/reference/*.png

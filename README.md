@@ -37,8 +37,13 @@ Rendern (immer mit `--release`, sonst ist es um ein Vielfaches langsamer):
 
 ```sh
 cargo run --release -p flame-cli -- render examples/spiral.flame -o spiral.png --width 1600 -q 500
+cargo run --release -p flame-cli -- render examples/spiral.flame -o spiral.tif --width 8419 -q 1000 --dpi 360
 cargo run --release -p flame-cli -- render --help
 ```
+
+Die Dateiendung bestimmt das Format: `.tif` (16 Bit, LZW, für den Druck)
+oder `.png`. `--dpi` schreibt die Druckauflösung in die Datei; 8419 Pixel
+bei 360 dpi sind die lange Seite von A2.
 
 `-q` (Iterationen pro Pixel) bestimmt das Rauschen: 100 für eine Vorschau,
 1000 und mehr für ein sauberes Bild. Der CPU-Renderer ist die Referenz zum
@@ -50,6 +55,20 @@ in der Szene (`filter`) bzw. in der .flame-Datei und lassen sich mit
 `--estimator-radius` (0 = aus) und `--filter-radius` überschreiben.
 
 ![Ohne (links) und mit Dichteschätzung (rechts), oben 20, unten 500 Iterationen pro Pixel](examples/dichteschaetzung-vergleich.png)
+
+### Referenzbilder
+
+`cargo test` rendert die Szenen in `crates/flame-core/tests/reference.rs`
+klein und vergleicht sie mit gespeicherten Bildern (gemittelt über 4×4-Blöcke,
+mit Toleranz für das Zufallsrauschen). Ändert sich das Bild absichtlich,
+werden die Referenzen so neu geschrieben:
+
+```sh
+FLAME_UPDATE_REFERENCES=1 cargo test -p flame-core --test reference
+```
+
+Bei einer Abweichung liegen das neue Bild und ein verstärktes Differenzbild
+in `target/tmp/reference/`.
 
 Vor einem Pull Request bitte zusätzlich:
 
