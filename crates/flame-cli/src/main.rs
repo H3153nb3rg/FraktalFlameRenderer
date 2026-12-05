@@ -3,6 +3,9 @@
 //! ```text
 //! flame-cli info   <datei>                 Szene prüfen und beschreiben
 //! flame-cli render <datei> -o bild.tif     Szene rendern, .tif oder .png (--gpu)
+//! flame-cli genome random -o neu.json      neue Zufallsszene
+//! flame-cli genome mutate <datei> -o …     Szene an einer Stelle verändern
+//! flame-cli genome cross <a> <b> -o …      zwei Szenen kreuzen
 //! ```
 //!
 //! Lange Renders mit `--checkpoint render.ckpt`: Der Stand wird alle 10 %
@@ -24,8 +27,10 @@ use clap::{Args, Parser, Subcommand};
 use flame_core::Scene;
 use flame_core::checkpoint::Checkpoint;
 use flame_core::export::{Format, save_image};
+use flame_core::genome;
 use flame_core::import::flam3::{self, ImportReport};
 use flame_core::render::{RenderSettings, render_with_progress};
+use flame_core::rng::Rng;
 use flame_core::tonemap::{Image, tone_map_with_progress};
 use flame_gpu::GpuRenderer;
 
@@ -54,6 +59,47 @@ enum Command {
     },
     /// Szene rendern und als 16-Bit-TIFF oder -PNG speichern.
     Render(RenderArgs),
+    /// Neue Szenen erzeugen (wie flam3-genome); Ausgabe als JSON-Szene.
+    Genome {
+        #[command(subcommand)]
+        action: GenomeAction,
+        /// Ausgabedatei (.json).
+        #[arg(short, long, global = true)]
+        output: Option<PathBuf>,
+        /// Startwert für den Zufall; gleicher Wert, gleiche Szene.
+        #[arg(long, global = true, default_value_t = 1)]
+        seed: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum GenomeAction {
+    /// Eine ganz neue Zufallsszene.
+    Random {
+        /// Seitenverhältnis als Bildgröße, z. B. `--size 4961x7016`.
+        #[arg(long, value_parser = parse_size)]
+        size: Option<[u32; 2]>,
+    },
+    /// Eine Szene an einer zufälligen Stelle verändern.
+    Mutate {
+        /// Szene (.json) oder flam3-Datei.
+        file: PathBuf,
+    },
+    /// Zwei Szenen kreuzen: Anfang von `a`, Ende von `b`.
+    Cross { a: PathBuf, b: PathBuf },
+}
+
+/// „4961x7016“ → [4961, 7016]. clap ruft das für `--size` auf.
+fn parse_size(text: &str) -> Result<[u32; 2], String> {
+    let (w, h) = text
+        .split_once(['x', 'X', '×'])
+        .ok_or("Format: BREITExHÖHE, z. B. 1600x1200")?;
+    let w: u32 = w.trim().parse().map_err(|_| "Breite ist keine Zahl")?;
+    let h: u32 = h.trim().parse().map_err(|_| "Höhe ist keine Zahl")?;
+    if w == 0 || h == 0 {
+        return Err("Breite und Höhe müssen größer als 0 sein".into());
+    }
+    Ok([w, h])
 }
 
 #[derive(Args)]
@@ -111,6 +157,11 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Info { file } => info(&file),
         Command::Render(args) => render_command(&args),
+        Command::Genome {
+            action,
+            output,
+            seed,
+        } => genome_command(&action, output.as_deref(), seed),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -172,6 +223,44 @@ fn info(path: &Path) -> Result<(), String> {
         }
         println!();
     }
+    Ok(())
+}
+
+fn genome_command(action: &GenomeAction, output: Option<&Path>, seed: u64) -> Result<(), String> {
+    let output = output.ok_or("bitte mit -o angeben, wohin die Szene soll")?;
+    let mut rng = Rng::new(seed);
+    // Die erste Flame einer Datei; `into_iter().next()` nimmt sie heraus.
+    let first = |path: &Path| -> Result<Scene, String> {
+        load(path)?
+            .into_iter()
+            .next()
+            .map(|l| l.scene)
+            .ok_or_else(|| format!("{}: keine Flame gefunden", path.display()))
+    };
+    let scene = match action {
+        GenomeAction::Random { size } => genome::random(&mut rng, *size),
+        GenomeAction::Mutate { file } => {
+            let (scene, what) = genome::mutate(&first(file)?, &mut rng);
+            println!("Verändert: {}", what.name());
+            scene
+        }
+        GenomeAction::Cross { a, b } => genome::crossover(&first(a)?, &first(b)?, &mut rng),
+    };
+    let score = genome::score(&scene);
+    println!(
+        "Bedeckung {:.0} %, im Bild {:.0} %, Struktur {:.3}{}",
+        score.coverage * 100.0,
+        score.inside * 100.0,
+        score.structure,
+        if score.is_good() {
+            ""
+        } else {
+            " (nichts Besseres gefunden)"
+        }
+    );
+    let json = serde_json::to_string_pretty(&scene).map_err(|e| e.to_string())?;
+    std::fs::write(output, json).map_err(|e| format!("{}: {e}", output.display()))?;
+    println!("Gespeichert: {}", output.display());
     Ok(())
 }
 

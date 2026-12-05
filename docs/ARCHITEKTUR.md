@@ -97,6 +97,26 @@ die Karte nie leerläuft.
   (Aufträge hin, Bilder zurück). Jede Stufe prüft vorher, ob ein neuerer
   Auftrag wartet, und verwirft dann den alten.
 
+## Genome (`flame_core::genome`)
+
+- `random`, `mutate`, `crossover` erzeugen Szenen aus einem eigenen
+  `Rng`; gleicher Seed, gleiches Ergebnis.
+- Qualitätsfilter `score`: 64 Pixel breit mit 400 Iterationen je Pixel
+  rendern, ohne Filter. Gemessen wird, welcher Anteil der Pixel getroffen
+  ist (mindestens 5 %, sonst Punkt oder Linie), welcher Anteil der Punkte im
+  Bild landet (mindestens 30 %) und wie viel Zeichnung es hat: mittlerer
+  Unterschied benachbarter Pixel auf der Log-Skala geteilt durch die
+  mittlere Helligkeit (mindestens 0,04, sonst Nebel). Die Bedeckung allein
+  taugt nicht gegen Nebel, weil auch gute Flames wie `spiral` das ganze Bild
+  füllen. Bis zu 30 Versuche, sonst gewinnt die beste Kandidatin.
+- `fit_camera` richtet die Kamera an den 2-%/98-%-Quantilen der Punkte aus
+  (`render::sample_points`). Breiter als 100 Welteinheiten heißt: Die
+  Punkte laufen auseinander, die Szene wird verworfen.
+- `mutate` lässt die Kamera stehen, `random` und `crossover` richten sie
+  neu aus. Beim Kreuzen fällt Xaos weg, weil die Matrix nicht mehr passt.
+- Im Editor erzeugt ein eigener Thread die neun Varianten und rendert sie
+  klein auf der CPU; die Grafikkarte bleibt der Vorschau.
+
 ## Speicherbedarf (Histogramm, 16 Byte pro Pixel)
 
 | Stufe | Pixel | Histogramm |

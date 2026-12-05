@@ -103,6 +103,24 @@ schreibt die Szene als JSON, die `flame-cli` ebenso rendern kann.
 
 ![Der Editor](docs/editor.jpg)
 
+„Bearbeiten → Varianten …“ zeigt neun neue Szenen auf einmal, ähnlich wie
+`flam3-genome`: „Zufall“ würfelt ganz neue, „Mutieren“ verändert die
+aktuelle Szene an je einer Stelle (Form, Variation, Farben, Palette,
+Symmetrie …), „Kreuzen mit …“ mischt sie mit einer zweiten aus einer Datei.
+Ein Klick übernimmt eine Variante, Strg+Z holt die vorige Szene zurück.
+Langweilige Ergebnisse (ein Punkt, eine dünne Linie, grauer Brei) werden
+vorher aussortiert.
+
+![Varianten der Spirale](docs/varianten.jpg)
+
+Dasselbe auf der Kommandozeile, mit `--seed` reproduzierbar:
+
+```sh
+cargo run --release -p flame-cli -- genome random -o neu.json --size 4961x7016
+cargo run --release -p flame-cli -- genome mutate neu.json -o neu2.json --seed 7
+cargo run --release -p flame-cli -- genome cross neu.json examples/spiral.flame -o kind.json
+```
+
 Unter Linux braucht der Editor die Pakete `libxkbcommon-x11-0` und
 `libgl1` (bzw. die Wayland-Gegenstücke).
 

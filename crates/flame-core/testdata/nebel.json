@@ -1,0 +1,118 @@
+{
+ "format_version": 1,
+ "name": "Nebel",
+ "camera": {
+  "center": {
+   "x": -0.5317,
+   "y": 0.2338
+  },
+  "width": 6.9389,
+  "rotation": 0.0
+ },
+ "transforms": [
+  {
+   "weight": 0.2518,
+   "color": 0.0,
+   "color_speed": 0.5,
+   "opacity": 1.0,
+   "pre": {
+    "a": 0.739,
+    "b": 0.2378,
+    "c": -0.5899,
+    "d": -0.8899,
+    "e": 0.8421,
+    "f": -0.9234
+   },
+   "variations": [
+    {
+     "kind": "horseshoe",
+     "weight": 1.0
+    }
+   ]
+  },
+  {
+   "weight": 0.9349,
+   "color": 0.3333,
+   "color_speed": 0.5,
+   "opacity": 1.0,
+   "pre": {
+    "a": 0.0109,
+    "b": 0.546,
+    "c": 0.8997,
+    "d": -0.7639,
+    "e": 0.5652,
+    "f": -0.6452
+   },
+   "variations": [
+    {
+     "kind": "horseshoe",
+     "weight": 1.0
+    }
+   ]
+  },
+  {
+   "weight": 0.5524,
+   "color": 0.6667,
+   "color_speed": 0.5,
+   "opacity": 1.0,
+   "pre": {
+    "a": 0.6017,
+    "b": -0.8191,
+    "c": 0.7088,
+    "d": 0.9745,
+    "e": 0.7522,
+    "f": 0.9241
+   },
+   "variations": [
+    {
+     "kind": "horseshoe",
+     "weight": 1.0
+    }
+   ]
+  },
+  {
+   "weight": 0.4658,
+   "color": 1.0,
+   "color_speed": 0.5,
+   "opacity": 1.0,
+   "pre": {
+    "a": 0.2168,
+    "b": 0.3318,
+    "c": 0.5004,
+    "d": -0.4397,
+    "e": 0.625,
+    "f": 0.793
+   },
+   "variations": [
+    {
+     "kind": "horseshoe",
+     "weight": 1.0
+    }
+   ]
+  }
+ ],
+ "palette": [
+  [
+   0.8,
+   0.6,
+   0.2
+  ]
+ ],
+ "tone_map": {
+  "brightness": 4.0,
+  "gamma": 4.0,
+  "gamma_threshold": 0.01,
+  "vibrancy": 1.0,
+  "background": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "filter": {
+  "spatial_radius": 0.5,
+  "estimator_radius": 9.0,
+  "estimator_minimum": 0.0,
+  "estimator_curve": 0.4
+ }
+}

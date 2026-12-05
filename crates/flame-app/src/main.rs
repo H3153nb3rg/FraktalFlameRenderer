@@ -20,6 +20,7 @@ mod export;
 mod history;
 mod panels;
 mod preview;
+mod variants;
 mod view;
 
 use std::path::PathBuf;
