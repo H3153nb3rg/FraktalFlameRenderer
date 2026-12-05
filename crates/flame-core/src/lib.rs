@@ -11,6 +11,7 @@ pub mod export;
 pub mod filter;
 pub mod import;
 pub mod point;
+pub mod progress;
 pub mod render;
 pub mod rng;
 pub mod scene;

@@ -13,6 +13,7 @@
 use rayon::prelude::*;
 
 use crate::filter::{DensityKernel, DensityKernels};
+use crate::progress::Counter;
 use crate::render::{Cell, Histogram};
 
 /// So viele Histogramm-Zeilen bearbeitet ein Thread am Stück.
@@ -38,20 +39,24 @@ impl LogScale {
 }
 
 /// Liefert ein neues Histogramm gleicher Größe mit log-skalierten und (falls
-/// `kernels` gesetzt ist) dichte-geschätzten Werten.
+/// `kernels` gesetzt ist) dichte-geschätzten Werten. Meldet über `counter`
+/// jede fertige Histogrammzeile.
 pub fn estimate(
     hist: &Histogram,
     kernels: Option<&DensityKernels>,
     oversample: usize,
     scale: LogScale,
+    counter: &Counter,
 ) -> Histogram {
     let Some(kernels) = kernels else {
         // Ohne Dichteschätzung: nur jede Zelle für sich skalieren.
-        return Histogram {
+        let out = Histogram {
             width: hist.width,
             height: hist.height,
             cells: hist.cells.par_iter().map(|&c| scale.apply(c)).collect(),
         };
+        counter.add(hist.height as u64);
+        return out;
     };
 
     let (w, h) = (hist.width, hist.height);
@@ -81,6 +86,7 @@ pub fn estimate(
                     strip.scatter(x, y, kernel, value);
                 }
             }
+            counter.add((y1 - y0) as u64);
             (strip.top, strip.cells)
         })
         .collect();
@@ -170,7 +176,18 @@ impl Strip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::progress::Stage;
     use crate::scene::Filter;
+
+    fn estimate(
+        hist: &Histogram,
+        kernels: Option<&DensityKernels>,
+        os: usize,
+        scale: LogScale,
+    ) -> Histogram {
+        let counter = Counter::new(&(), Stage::ToneMapping, hist.height as u64);
+        super::estimate(hist, kernels, os, scale, &counter)
+    }
 
     const SCALE: LogScale = LogScale { k1: 1.0, k2: 1.0 };
 

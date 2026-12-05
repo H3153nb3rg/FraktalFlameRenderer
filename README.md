@@ -58,6 +58,9 @@ vier Bänder (je höchstens so groß, wie der Treiber pro Puffer erlaubt, meist
 2 GB). A2 bei 360 ppi mit 2×2 Oversampling braucht so zwei Bänder und rund
 6,4 GB Grafikspeicher.
 
+Während des Renderns zeigt ein Balken im Terminal den Fortschritt und die
+geschätzte Restzeit.
+
 Die Dichteschätzung (wie in flam3) glättet dünn besetzte Bereiche, sodass
 schon wenige Iterationen ein ruhiges Bild ergeben. Radius und Filter stehen
 in der Szene (`filter`) bzw. in der .flame-Datei und lassen sich mit

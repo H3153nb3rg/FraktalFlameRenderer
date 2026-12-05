@@ -45,7 +45,7 @@ fn gpu_matches_cpu_references() {
 
     for case in REFERENCE_CASES {
         let scene = load_scene(&workspace().join(case.scene));
-        let image = gpu.render_image(&scene, &settings).unwrap().image;
+        let image = gpu.render_image(&scene, &settings, &()).unwrap().image;
 
         let reference = workspace()
             .join("crates/flame-core/tests/reference")
@@ -162,7 +162,7 @@ fn gpu_tone_mapping_matches_cpu() {
             scene.filter.estimator_minimum = scene.filter.estimator_minimum.min(radius);
             let hist = gpu.render(&scene, &settings).unwrap().histogram;
             let cpu = tone_map(&hist, &scene, &settings);
-            let image = gpu.render_image(&scene, &settings).unwrap().image;
+            let image = gpu.render_image(&scene, &settings, &()).unwrap().image;
             let (max, mean) = pixel_difference(&cpu, &image);
             println!(
                 "{} (Radius {radius}): größte {max:e}, Mittel {mean:e}",
@@ -186,10 +186,44 @@ fn bands_give_the_same_image() {
     };
     let scene = load_scene(&workspace().join("examples/spiral.flame"));
     let settings = reference_settings();
-    let whole = gpu.render_image(&scene, &settings).unwrap().image;
+    let whole = gpu.render_image(&scene, &settings, &()).unwrap().image;
 
     let (w, h) = flame_core::render::Geometry::new(&scene, &settings).histogram_size();
     gpu.set_max_band_bytes((h.div_ceil(3) * w * 16) as u64);
-    let split = gpu.render_image(&scene, &settings).unwrap().image;
+    let split = gpu.render_image(&scene, &settings, &()).unwrap().image;
     assert!(whole == split, "Bänder verändern das Bild");
+}
+
+/// Der Fortschritt steigt nur und endet bei 100 %, für beide Abschnitte.
+#[test]
+fn progress_reaches_the_end() {
+    use flame_core::progress::Stage;
+    use std::sync::Mutex;
+
+    let Ok(gpu) = GpuRenderer::new() else {
+        eprintln!("Übersprungen: keine Grafikkarte");
+        return;
+    };
+    let scene = load_scene(&workspace().join("examples/sierpinski.json"));
+    let settings = flame_core::render::RenderSettings {
+        quality: 3000.0, // mehrere Runden
+        ..reference_settings()
+    };
+    let reports = Mutex::new(Vec::new());
+    let progress = |stage: Stage, done: u64, total: u64| {
+        reports.lock().unwrap().push((stage, done, total));
+    };
+    gpu.render_image(&scene, &settings, &progress).unwrap();
+
+    // `into_inner` holt den Inhalt aus dem Mutex, wenn ihn keiner mehr braucht.
+    let reports = reports.into_inner().unwrap();
+    for stage in [Stage::ChaosGame, Stage::ToneMapping] {
+        let seen: Vec<_> = reports.iter().filter(|r| r.0 == stage).collect();
+        assert!(seen.len() > 2, "{stage:?}: {seen:?}");
+        assert!(seen.windows(2).all(|w| w[0].1 <= w[1].1), "{seen:?}");
+        let last = seen.last().unwrap();
+        assert_eq!(last.1, last.2, "{stage:?} endet nicht bei 100 %");
+    }
+    let chaos_total = reports.iter().find(|r| r.0 == Stage::ChaosGame).unwrap().2;
+    assert_eq!(chaos_total, settings.total_iterations());
 }

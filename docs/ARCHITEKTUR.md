@@ -60,6 +60,15 @@ Kurzfassung des Konzepts vom 4.12.2026.
 - Die GPU wird gegen dieselben Referenzbilder getestet wie die CPU; in der CI
   unter Linux mit dem Software-Treiber lavapipe.
 
+## Fortschritt
+
+CPU- und GPU-Renderer melden ihren Stand über das Trait
+`flame_core::progress::Progress` (Abschnitt, erledigt, gesamt). Die CLI zeigt
+daraus einen Balken, später nutzt der Editor dieselbe Schnittstelle. Die CPU
+meldet je 2²⁰ Iterationen und Worker; die GPU meldet erst, wenn ein Auftrag
+wirklich fertig ist, wartet dafür aber immer nur auf den vorletzten, damit
+die Karte nie leerläuft.
+
 ## Speicherbedarf (Histogramm, 16 Byte pro Pixel)
 
 | Stufe | Pixel | Histogramm |
