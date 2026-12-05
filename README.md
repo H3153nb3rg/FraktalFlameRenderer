@@ -23,6 +23,9 @@ Geschrieben in **Rust**, gerendert auf der GPU über **wgpu**
 
 Mehr zu Architektur und Entscheidungen in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).
 
+Hintergrundinformation findet sich hier: https://flam3.com/flame_draves.pdf
+
+
 ## Bauen und testen
 
 Voraussetzung ist eine aktuelle stabile Rust-Toolchain (`rustup`).
