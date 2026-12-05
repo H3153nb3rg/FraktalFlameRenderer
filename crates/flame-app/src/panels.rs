@@ -1,5 +1,5 @@
 //! Die Bedienelemente für die Szene: Kamera, Tone Mapping, Filter,
-//! Transformationen.
+//! Palette (in [`crate::palette_editor`]), Transformationen.
 //!
 //! egui ist ein „Immediate Mode“-GUI: Es gibt keine Widget-Objekte, die man
 //! einmal anlegt. Stattdessen beschreibt man die Oberfläche bei *jedem*
@@ -10,14 +10,15 @@
 //! Jede Funktion hier gibt `true` zurück, wenn sich die Szene geändert hat.
 //! Dann rendert die Vorschau neu.
 
-use eframe::egui::{self, Color32, ComboBox, DragValue, Grid, Slider, Ui};
+use eframe::egui::{self, ComboBox, DragValue, Grid, Slider, Ui};
 use flame_core::scene::{Camera, Filter, ToneMap};
 use flame_core::{Affine, Scene, Transform, Variation, WeightedVariation};
 
 use crate::export::{PAPERS, pixels};
+use crate::palette_editor::PaletteEditor;
 
 /// Alle Bereiche untereinander.
-pub fn scene_editor(ui: &mut Ui, scene: &mut Scene) -> bool {
+pub fn scene_editor(ui: &mut Ui, scene: &mut Scene, palette: &mut PaletteEditor) -> bool {
     let mut changed = false;
     // `|=` heißt `changed = changed | …`; anders als `||` wird die rechte
     // Seite immer ausgewertet, sonst würden spätere Bereiche nicht gezeichnet.
@@ -31,7 +32,7 @@ pub fn scene_editor(ui: &mut Ui, scene: &mut Scene) -> bool {
         .default_open(true)
         .show(ui, |ui| changed |= tone_map(ui, &mut scene.tone_map));
     egui::CollapsingHeader::new("Filter").show(ui, |ui| changed |= filter(ui, &mut scene.filter));
-    egui::CollapsingHeader::new("Palette").show(ui, |ui| palette(ui, &scene.palette));
+    egui::CollapsingHeader::new("Palette").show(ui, |ui| changed |= palette.show(ui, scene));
     egui::CollapsingHeader::new(format!("Transformationen ({})", scene.transforms.len()))
         .default_open(true)
         .show(ui, |ui| changed |= transforms(ui, scene));
@@ -169,22 +170,6 @@ fn filter(ui: &mut Ui, f: &mut Filter) -> bool {
         ui.end_row();
     });
     changed
-}
-
-/// Die Palette als Farbverlauf (nur anzeigen).
-fn palette(ui: &mut Ui, palette: &[[f64; 3]]) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
-    let n = palette.len().max(1);
-    let w = rect.width() / n as f32;
-    for (i, c) in palette.iter().enumerate() {
-        let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
-        let x = rect.left() + i as f32 * w;
-        // Etwas breiter als nötig, damit keine Lücken durch Rundung entstehen.
-        let cell = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w + 1.0, 20.0));
-        painter.rect_filled(cell, 0.0, Color32::from_rgb(r, g, b));
-    }
 }
 
 fn transforms(ui: &mut Ui, scene: &mut Scene) -> bool {

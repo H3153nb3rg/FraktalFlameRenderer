@@ -12,6 +12,7 @@ pub mod export;
 pub mod filter;
 pub mod genome;
 pub mod import;
+pub mod palette;
 pub mod point;
 pub mod progress;
 pub mod render;

@@ -103,6 +103,16 @@ schreibt die Szene als JSON, die `flame-cli` ebenso rendern kann.
 
 ![Der Editor](docs/editor.jpg)
 
+Unter „Palette“ lässt sich der Farbverlauf bearbeiten: Doppelklick in den
+Verlauf setzt einen Stützpunkt, die Dreiecke darunter lassen sich ziehen,
+ein Klick wählt einen aus (dann mit Farbwähler, Position und „Entfernen“).
+Dazu Vorlagen (Feuer, Eis, Gold …), „Zufall“, „Umkehren“ und Regler für
+Farbton, Sättigung und Helligkeit des ganzen Verlaufs. Importierte Paletten
+(256 Farben aus der .flame-Datei) werden dafür durch wenige Stützpunkte
+nachgebildet; solange man nichts verändert, bleibt die Palette unangetastet.
+
+![Paletten-Editor](docs/palette.jpg)
+
 „Bearbeiten → Varianten …“ zeigt neun neue Szenen auf einmal, ähnlich wie
 `flam3-genome`: „Zufall“ würfelt ganz neue, „Mutieren“ verändert die
 aktuelle Szene an je einer Stelle (Form, Variation, Farben, Palette,

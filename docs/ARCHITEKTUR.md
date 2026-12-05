@@ -117,6 +117,22 @@ die Karte nie leerläuft.
 - Im Editor erzeugt ein eigener Thread die neun Varianten und rendert sie
   klein auf der CPU; die Grafikkarte bleibt der Vorschau.
 
+## Paletten (`flame_core::palette`, `flame-app/palette_editor.rs`)
+
+- Die Szene speichert weiter nur die fertige Palette (meist 256 Farben);
+  Renderer und Dateiformat bleiben unverändert.
+- `Gradient` beschreibt einen Verlauf durch Stützpunkte. `approximate`
+  bildet eine fertige Palette nach (größte Abweichung je Kanal höchstens
+  2/255, höchstens 32 Stützpunkte): Anfang und Ende, dann immer die Stelle
+  mit dem größten Fehler dazu.
+- Der Editor merkt sich die zuletzt geschriebene Palette. Weicht die Szene
+  davon ab (Öffnen, Rückgängig, Variante), leitet er die Stützpunkte neu ab.
+- Farbton/Sättigung/Helligkeit wirken auf den Grundverlauf, nicht
+  schrittweise; erst beim Bearbeiten eines Stützpunkts wird das Ergebnis
+  übernommen („gebacken“) und die Regler springen zurück.
+- Farbwerte der Palette sind Anzeigewerte (Gamma). Der Farbwähler von egui
+  arbeitet linear, deshalb wird hin- und zurückgerechnet.
+
 ## Speicherbedarf (Histogramm, 16 Byte pro Pixel)
 
 | Stufe | Pixel | Histogramm |
