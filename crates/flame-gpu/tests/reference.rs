@@ -227,3 +227,81 @@ fn progress_reaches_the_end() {
     let chaos_total = reports.iter().find(|r| r.0 == Stage::ChaosGame).unwrap().2;
     assert_eq!(chaos_total, settings.total_iterations());
 }
+
+/// In Stücken mit Checkpoint gerechnet, zählt jede Iteration genau einmal,
+/// und das Bild entspricht einem Render in einem Stück (bis aufs Rauschen).
+#[test]
+fn checkpoint_in_pieces() {
+    use flame_core::checkpoint::Checkpoint;
+
+    let Ok(gpu) = GpuRenderer::new() else {
+        eprintln!("Übersprungen: keine Grafikkarte");
+        return;
+    };
+    let scene = load_scene(&workspace().join("examples/sierpinski.json"));
+    let settings = flame_core::render::RenderSettings {
+        quality: 3000.0, // mehrere Runden
+        ..reference_settings()
+    };
+    let mut cp = Checkpoint::new(&scene, &settings);
+    let total = cp.total();
+    gpu.advance(&mut cp, total / 3, &()).unwrap();
+    assert_eq!(cp.iterations, total / 3);
+    // Zwischendurch speichern und laden, wie nach einem Neustart.
+    let path = std::env::temp_dir().join("flame-gpu-checkpoint-test.ckpt");
+    cp.save(&path).unwrap();
+    let mut cp = Checkpoint::load(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    gpu.advance(&mut cp, u64::MAX, &()).unwrap();
+    assert!(cp.is_complete());
+    let hits: f64 = cp.histogram.cells.iter().map(|c| f64::from(c[3])).sum();
+    assert_eq!(hits as u64, total);
+
+    let pieces = gpu.image_from(&cp, &()).unwrap().image;
+    let whole = gpu.render_image(&scene, &settings, &()).unwrap().image;
+    let c = compare(&pieces, &whole);
+    assert!(c.within_tolerance(), "{c:?}");
+}
+
+/// Abbrechen liefert `Cancelled`, beim Checkpoint bleibt der Teil erhalten.
+#[test]
+fn cancel_on_the_gpu() {
+    use flame_core::checkpoint::Checkpoint;
+    use flame_core::progress::{Progress, Stage};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct StopAfterFirst(AtomicBool);
+    impl Progress for StopAfterFirst {
+        fn report(&self, stage: Stage, done: u64, _: u64) {
+            if stage == Stage::ChaosGame && done > 0 {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        fn cancelled(&self) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    let Ok(gpu) = GpuRenderer::new() else {
+        eprintln!("Übersprungen: keine Grafikkarte");
+        return;
+    };
+    let scene = load_scene(&workspace().join("examples/sierpinski.json"));
+    let settings = flame_core::render::RenderSettings {
+        quality: 10_000.0,
+        ..reference_settings()
+    };
+    let stop = StopAfterFirst(AtomicBool::new(false));
+    let err = gpu.render_image(&scene, &settings, &stop).err();
+    assert!(
+        matches!(err, Some(flame_gpu::GpuError::Cancelled)),
+        "{err:?}"
+    );
+
+    let stop = StopAfterFirst(AtomicBool::new(false));
+    let mut cp = Checkpoint::new(&scene, &settings);
+    gpu.advance(&mut cp, u64::MAX, &stop).unwrap();
+    assert!(cp.iterations > 0 && !cp.is_complete(), "{}", cp.iterations);
+    let hits: f64 = cp.histogram.cells.iter().map(|c| f64::from(c[3])).sum();
+    assert_eq!(hits as u64, cp.iterations);
+}

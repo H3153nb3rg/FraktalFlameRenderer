@@ -34,8 +34,9 @@ use std::fmt;
 use std::time::Instant;
 
 use flame_core::Scene;
+use flame_core::checkpoint::Checkpoint;
 use flame_core::progress::{Progress, Stage};
-use flame_core::render::{Geometry, Histogram, RenderOutput, RenderSettings};
+use flame_core::render::{Geometry, Histogram, RenderOutput, RenderSettings, segment_seed};
 use flame_core::tonemap::Image;
 use wgpu::util::DeviceExt;
 
@@ -80,6 +81,8 @@ pub enum GpuError {
     /// Die Grafikkarte hat nicht genug Speicher.
     OutOfMemory(String),
     Readback(String),
+    /// Abgebrochen (über `Progress::cancelled`).
+    Cancelled,
 }
 
 impl fmt::Display for GpuError {
@@ -102,6 +105,7 @@ impl fmt::Display for GpuError {
             ),
             Self::OutOfMemory(e) => write!(f, "zu wenig Grafikspeicher: {e}"),
             Self::Readback(e) => write!(f, "Ergebnis lässt sich nicht lesen: {e}"),
+            Self::Cancelled => write!(f, "abgebrochen"),
         }
     }
 }
@@ -221,7 +225,7 @@ impl GpuRenderer {
         scene: &Scene,
         settings: &RenderSettings,
     ) -> Result<RenderOutput, GpuError> {
-        let run = self.chaos_game(scene, settings, &())?;
+        let run = self.chaos_game(scene, settings, None, 0, settings.total_iterations(), &())?;
         let cells = self.read_histogram(&run.gpu, &run.bands)?;
         Ok(RenderOutput {
             histogram: Histogram {
@@ -251,18 +255,83 @@ impl GpuRenderer {
         progress: &dyn Progress,
     ) -> Result<GpuImage, GpuError> {
         // Vorher prüfen, damit nicht erst nach dem Chaos Game ein Fehler kommt.
-        let image_bytes = u64::from(settings.width) * u64::from(settings.height) * 8;
-        if image_bytes > self.max_buffer_bytes {
+        let image_bytes = self.image_bytes(settings)?;
+
+        let start = Instant::now();
+        let total = settings.total_iterations();
+        let run = self.chaos_game(scene, settings, None, 0, total, progress)?;
+        if run.iterations < total {
+            return Err(GpuError::Cancelled);
+        }
+        let chaos_seconds = start.elapsed().as_secs_f64();
+        self.finish(scene, settings, run, chaos_seconds, image_bytes, progress)
+    }
+
+    /// Rechnet einen Checkpoint auf der GPU weiter, bis `until` Iterationen
+    /// erreicht sind (oder abgebrochen wird), und liest das Histogramm zurück.
+    pub fn advance(
+        &self,
+        checkpoint: &mut Checkpoint,
+        until: u64,
+        progress: &dyn Progress,
+    ) -> Result<(), GpuError> {
+        let until = until.min(checkpoint.total());
+        let run = self.chaos_game(
+            &checkpoint.scene,
+            &checkpoint.settings,
+            Some(&checkpoint.histogram),
+            checkpoint.iterations,
+            until,
+            progress,
+        )?;
+        checkpoint.histogram.cells = self.read_histogram(&run.gpu, &run.bands)?;
+        checkpoint.iterations += run.iterations;
+        Ok(())
+    }
+
+    /// Dichteschätzung und Tone Mapping für das Histogramm eines Checkpoints.
+    pub fn image_from(
+        &self,
+        checkpoint: &Checkpoint,
+        progress: &dyn Progress,
+    ) -> Result<GpuImage, GpuError> {
+        let (scene, settings) = (&checkpoint.scene, &checkpoint.settings);
+        let image_bytes = self.image_bytes(settings)?;
+        let done = checkpoint.iterations;
+        // Null Iterationen: lädt nur das Histogramm auf die Karte.
+        let run = self.chaos_game(
+            scene,
+            settings,
+            Some(&checkpoint.histogram),
+            done,
+            done,
+            progress,
+        )?;
+        self.finish(scene, settings, run, 0.0, image_bytes, progress)
+    }
+
+    /// Größe des fertigen Bildes auf der Karte, mit Prüfung der Grenze.
+    fn image_bytes(&self, settings: &RenderSettings) -> Result<u64, GpuError> {
+        let bytes = u64::from(settings.width) * u64::from(settings.height) * 8;
+        if bytes > self.max_buffer_bytes {
             return Err(GpuError::ImageTooLarge {
-                bytes: image_bytes,
+                bytes,
                 limit: self.max_buffer_bytes,
             });
         }
+        Ok(bytes)
+    }
 
-        let start = Instant::now();
-        let run = self.chaos_game(scene, settings, progress)?;
-        let chaos_seconds = start.elapsed().as_secs_f64();
-
+    /// Nachbearbeitung nach dem Chaos Game.
+    fn finish(
+        &self,
+        scene: &Scene,
+        settings: &RenderSettings,
+        run: ChaosRun,
+        chaos_seconds: f64,
+        image_bytes: u64,
+        progress: &dyn Progress,
+    ) -> Result<GpuImage, GpuError> {
         let start = Instant::now();
         let data = PostData::new(scene, settings, &run.geometry, run.bands.rows);
         let image = self.post_process(&run.gpu, &data, image_bytes, progress)?;
@@ -275,11 +344,16 @@ impl GpuRenderer {
         })
     }
 
-    /// Das Chaos Game. Das Ergebnis bleibt auf der Grafikkarte.
+    /// Das Chaos Game für die Iterationen `done..until`, aufbauend auf dem
+    /// Histogramm `start` (falls vorhanden). Das Ergebnis bleibt auf der
+    /// Grafikkarte; `ChaosRun::iterations` zählt nur die neu gerechneten.
     fn chaos_game(
         &self,
         scene: &Scene,
         settings: &RenderSettings,
+        start: Option<&Histogram>,
+        done: u64,
+        until: u64,
         progress: &dyn Progress,
     ) -> Result<ChaosRun, GpuError> {
         let geometry = Geometry::new(scene, settings);
@@ -300,14 +374,30 @@ impl GpuRenderer {
 
         let data = SceneBuffers::new(scene);
         let gpu = self.upload(&data, &bands)?;
+        if let Some(start) = start {
+            // Den bisherigen Stand Band für Band ins f32-Histogramm laden.
+            // `cast_slice` sieht die Zellen ([f32; 4]) einfach als Bytes an.
+            for (k, accum) in gpu.accum.iter().take(bands.count).enumerate() {
+                let rows = bands.row_range(k);
+                let cells = &start.cells[rows.start * hw..rows.end * hw];
+                let bytes: &[u8] = bytemuck::cast_slice(cells);
+                // In Stücken, damit wgpu keinen Zwischenpuffer von Gigabytes
+                // anlegen muss; nach jedem Stück abschicken gibt ihn frei.
+                for (i, chunk) in bytes.chunks(READ_CHUNK as usize).enumerate() {
+                    self.queue.write_buffer(accum, i as u64 * READ_CHUNK, chunk);
+                    self.queue.submit([]);
+                }
+            }
+        }
 
         // Runden planen: volle Runden, solange genug übrig ist; in der letzten
         // bekommt jeder Thread `remaining / THREADS` Schritte und die ersten
         // `remaining % THREADS` Threads einen mehr. So stimmt die Summe genau.
-        let total = settings.total_iterations();
+        let total = until.saturating_sub(done);
+        let seed = segment_seed(settings.seed, done);
         let threads = u64::from(THREADS);
         let per_round = threads * u64::from(MAX_ITERATIONS_PER_THREAD);
-        let rounds = total.div_ceil(per_round).max(1);
+        let rounds = total.div_ceil(per_round);
 
         // `flush` liest und schreibt das ganze Histogramm; bei A2 sind das
         // Gigabytes. Deshalb nicht nach jeder Runde, sondern so selten wie
@@ -316,8 +406,20 @@ impl GpuRenderer {
         let mut since_flush = 0;
         let mut flushes = 0;
 
-        let mut tracker = Tracker::new(&self.device, progress, Stage::ChaosGame, total);
+        // Der Fortschritt zählt über den ganzen Render, auch beim Fortsetzen.
+        let mut tracker = Tracker::new(
+            &self.device,
+            progress,
+            Stage::ChaosGame,
+            done,
+            settings.total_iterations(),
+        );
+        let mut computed = 0;
         for round in 0..rounds {
+            // Abbruch nur zwischen den Runden; die laufende wird fertig gerechnet.
+            if progress.cancelled() {
+                break;
+            }
             let remaining = total - round * per_round;
             let (per_thread, extra) = if remaining >= per_round {
                 (MAX_ITERATIONS_PER_THREAD, 0)
@@ -327,7 +429,7 @@ impl GpuRenderer {
             let params = data.params(
                 scene,
                 &geometry,
-                settings.seed,
+                seed,
                 bands.rows as u32,
                 Round {
                     iterations_per_thread: per_thread,
@@ -348,8 +450,8 @@ impl GpuRenderer {
                 pass.dispatch_workgroups(THREADS / CHAOS_GROUP, 1, 1);
             }
             let index = self.queue.submit([encoder.finish()]);
-            let done = total.min((round + 1) * per_round);
-            tracker.submitted(index, done)?;
+            computed = total.min((round + 1) * per_round);
+            tracker.submitted(index, done + computed)?;
             since_flush += 1;
 
             if since_flush >= interval || round + 1 == rounds {
@@ -358,15 +460,20 @@ impl GpuRenderer {
                 since_flush = 0;
                 flushes += 1;
                 // `flush` hat auf die GPU gewartet, alles bisher ist fertig.
-                tracker.finished(done);
+                tracker.finished(done + computed);
             }
+        }
+        // Nach einem Abbruch steckt der Rest noch im u32-Histogramm.
+        if since_flush > 0 {
+            self.flush(&gpu, values)?;
+            flushes += 1;
         }
 
         Ok(ChaosRun {
             gpu,
             bands,
             geometry,
-            iterations: total,
+            iterations: computed,
             flushes,
         })
     }
@@ -424,7 +531,7 @@ impl GpuRenderer {
         let dispatches = data.dispatches();
         // Jeder Dispatch der Dichteschätzung ist ein Schritt, Tone Mapping der letzte.
         let steps = dispatches.len() as u64 + 1;
-        let mut tracker = Tracker::new(&self.device, progress, Stage::ToneMapping, steps);
+        let mut tracker = Tracker::new(&self.device, progress, Stage::ToneMapping, 0, steps);
         for (i, d) in dispatches.iter().enumerate() {
             let p = data.density_params(d);
             self.queue.write_buffer(&params, 0, bytemuck::bytes_of(&p));
@@ -561,7 +668,7 @@ impl GpuRenderer {
             .map(|k| band_buffer("hist", k, U::STORAGE))
             .collect();
         let accum: Vec<wgpu::Buffer> = (0..MAX_BANDS)
-            .map(|k| band_buffer("accum", k, U::STORAGE | U::COPY_SRC))
+            .map(|k| band_buffer("accum", k, U::STORAGE | U::COPY_SRC | U::COPY_DST))
             .collect();
         let stats = empty("stats", 4, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let stats_staging = empty("stats_staging", 4, U::MAP_READ | U::COPY_DST);
@@ -701,8 +808,14 @@ struct Tracker<'a> {
 }
 
 impl<'a> Tracker<'a> {
-    fn new(device: &'a wgpu::Device, progress: &'a dyn Progress, stage: Stage, total: u64) -> Self {
-        progress.report(stage, 0, total);
+    fn new(
+        device: &'a wgpu::Device,
+        progress: &'a dyn Progress,
+        stage: Stage,
+        done: u64,
+        total: u64,
+    ) -> Self {
+        progress.report(stage, done, total);
         Self {
             device,
             progress,

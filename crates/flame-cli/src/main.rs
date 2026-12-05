@@ -5,6 +5,10 @@
 //! flame-cli render <datei> -o bild.tif     Szene rendern, .tif oder .png (--gpu)
 //! ```
 //!
+//! Lange Renders mit `--checkpoint render.ckpt`: Der Stand wird alle 10 %
+//! gespeichert, Strg+C speichert und beendet. Derselbe Befehl noch einmal
+//! setzt dort fort.
+//!
 //! `<datei>` ist eine Szene im eigenen JSON-Format oder eine flam3-Datei
 //! (`.flame`/`.flam3`). Die Argumente beschreibt `clap` über die Structs unten:
 //! Jedes Feld wird zu einer Option, der Doc-Kommentar zum Hilfetext.
@@ -13,14 +17,26 @@ mod bar;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 use flame_core::Scene;
+use flame_core::checkpoint::Checkpoint;
 use flame_core::export::{Format, save_image};
 use flame_core::import::flam3::{self, ImportReport};
 use flame_core::render::{RenderSettings, render_with_progress};
-use flame_core::tonemap::tone_map_with_progress;
+use flame_core::tonemap::{Image, tone_map_with_progress};
+use flame_gpu::GpuRenderer;
+
+/// In so vielen Abschnitten rechnet ein Render mit Checkpoint; nach jedem
+/// wird gespeichert.
+const SEGMENTS: u64 = 10;
+
+/// Wird bei Strg+C gesetzt. Eine `static`-Variable gibt es genau einmal im
+/// Programm; ein Atomic darf man ohne `unsafe` und ohne Sperre von jedem
+/// Thread aus lesen und schreiben, auch aus dem Signal-Handler.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Parser)]
 #[command(version, about = "Fractal-Flame-Renderer (CPU-Referenz)")]
@@ -81,6 +97,11 @@ struct RenderArgs {
     /// Auf der Grafikkarte rendern (wgpu) statt auf der CPU.
     #[arg(long)]
     gpu: bool,
+    /// Zwischenstand in diese Datei schreiben (alle 10 % und bei Strg+C).
+    /// Gibt es sie schon, wird dort fortgesetzt. Nach dem fertigen Bild wird
+    /// sie gelöscht.
+    #[arg(long)]
+    checkpoint: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -213,38 +234,24 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
         settings.total_iterations() as f64 / 1e6
     );
 
-    let bar = bar::Bar::new();
-    let image = if args.gpu {
-        let gpu = flame_gpu::GpuRenderer::new().map_err(|e| e.to_string())?;
+    let gpu = if args.gpu {
+        let gpu = GpuRenderer::new().map_err(|e| e.to_string())?;
         println!("  Grafikkarte: {}", gpu.adapter_name);
-        let out = gpu
-            .render_image(scene, &settings, &bar)
-            .map_err(|e| e.to_string())?;
-        println!(
-            "  Chaos Game (GPU): {:.2} s, {} Übertragung(en)",
-            out.chaos_seconds, out.flushes
-        );
-        println!(
-            "  Dichteschätzung und Tone Mapping (GPU): {:.2} s",
-            out.post_seconds
-        );
-        out.image
+        Some(gpu)
     } else {
-        let start = Instant::now();
-        let out = render_with_progress(scene, &settings, &bar);
-        println!(
-            "  Chaos Game: {:.2} s mit {} Thread(s), {} Neustarts",
-            start.elapsed().as_secs_f64(),
-            out.workers,
-            out.restarts
-        );
-        let start = Instant::now();
-        let image = tone_map_with_progress(&out.histogram, scene, &settings, &bar);
-        println!(
-            "  Dichteschätzung und Tone Mapping: {:.2} s",
-            start.elapsed().as_secs_f64()
-        );
-        image
+        None
+    };
+
+    let image = match &args.checkpoint {
+        Some(path) => {
+            // `?` gibt einen Fehler weiter, `let … else` beendet bei `None`
+            // (abgebrochen) die Funktion ohne Bild.
+            let Some(image) = render_with_checkpoint(scene, &settings, gpu.as_ref(), path)? else {
+                return Ok(());
+            };
+            image
+        }
+        None => render_at_once(scene, &settings, gpu.as_ref())?,
     };
 
     let start = Instant::now();
@@ -254,7 +261,140 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
         args.output.display(),
         start.elapsed().as_secs_f64()
     );
+    if let Some(path) = &args.checkpoint {
+        // Das Bild ist sicher gespeichert, der (große) Checkpoint wird nicht
+        // mehr gebraucht.
+        std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
     Ok(())
+}
+
+/// Rendern in einem Stück, ohne Checkpoint.
+fn render_at_once(
+    scene: &Scene,
+    settings: &RenderSettings,
+    gpu: Option<&GpuRenderer>,
+) -> Result<Image, String> {
+    let bar = bar::Bar::new();
+    if let Some(gpu) = gpu {
+        let out = gpu
+            .render_image(scene, settings, &bar)
+            .map_err(|e| e.to_string())?;
+        println!(
+            "  Chaos Game (GPU): {:.2} s, {} Übertragung(en)",
+            out.chaos_seconds, out.flushes
+        );
+        println!(
+            "  Dichteschätzung und Tone Mapping (GPU): {:.2} s",
+            out.post_seconds
+        );
+        return Ok(out.image);
+    }
+    let start = Instant::now();
+    let out = render_with_progress(scene, settings, &bar);
+    println!(
+        "  Chaos Game: {:.2} s mit {} Thread(s), {} Neustarts",
+        start.elapsed().as_secs_f64(),
+        out.workers,
+        out.restarts
+    );
+    let start = Instant::now();
+    let image = tone_map_with_progress(&out.histogram, scene, settings, &bar);
+    println!(
+        "  Dichteschätzung und Tone Mapping: {:.2} s",
+        start.elapsed().as_secs_f64()
+    );
+    Ok(image)
+}
+
+/// Rendern in Abschnitten mit Checkpoint. `Ok(None)`: mit Strg+C
+/// abgebrochen, der Stand ist gespeichert.
+fn render_with_checkpoint(
+    scene: &Scene,
+    settings: &RenderSettings,
+    gpu: Option<&GpuRenderer>,
+    path: &Path,
+) -> Result<Option<Image>, String> {
+    let mut checkpoint = if path.exists() {
+        let cp = Checkpoint::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !cp.matches(scene, settings) {
+            return Err(format!(
+                "{} gehört zu einer anderen Szene oder anderen Einstellungen; \
+                 bitte löschen oder einen anderen Namen wählen",
+                path.display()
+            ));
+        }
+        println!(
+            "  Setze fort bei {:.0} % ({})",
+            percent(&cp),
+            path.display()
+        );
+        cp
+    } else {
+        Checkpoint::new(scene, settings)
+    };
+
+    // Strg+C: Beim ersten Mal nur den Schalter setzen, damit der Renderer
+    // sauber aufhört und gespeichert wird. Beim zweiten Mal sofort beenden
+    // (130 ist der übliche Exit-Code nach Strg+C).
+    ctrlc::set_handler(|| {
+        if INTERRUPTED.swap(true, Ordering::Relaxed) {
+            std::process::exit(130);
+        }
+        eprintln!("\nStrg+C: speichere den Zwischenstand … (noch einmal: sofort beenden)");
+    })
+    .map_err(|e| e.to_string())?;
+    let bar = bar::Bar::new().stopped_by(&INTERRUPTED);
+
+    let start = Instant::now();
+    let step = checkpoint.total().div_ceil(SEGMENTS).max(1);
+    while !checkpoint.is_complete() {
+        // Bis zur nächsten vollen Zehntelgrenze, auch nach einem Abbruch
+        // mittendrin.
+        let until = (checkpoint.iterations / step + 1) * step;
+        match gpu {
+            Some(gpu) => gpu
+                .advance(&mut checkpoint, until, &bar)
+                .map_err(|e| e.to_string())?,
+            None => checkpoint.render_cpu(until, &bar),
+        }
+        checkpoint
+            .save(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if INTERRUPTED.load(Ordering::Relaxed) {
+            println!(
+                "  Abgebrochen bei {:.0} %, gespeichert in {}. \
+                 Derselbe Befehl setzt dort fort.",
+                percent(&checkpoint),
+                path.display()
+            );
+            return Ok(None);
+        }
+    }
+    println!(
+        "  Chaos Game{}: {:.2} s",
+        if gpu.is_some() { " (GPU)" } else { "" },
+        start.elapsed().as_secs_f64()
+    );
+
+    let start = Instant::now();
+    let image = match gpu {
+        Some(gpu) => {
+            gpu.image_from(&checkpoint, &bar)
+                .map_err(|e| e.to_string())?
+                .image
+        }
+        None => tone_map_with_progress(&checkpoint.histogram, scene, settings, &bar),
+    };
+    println!(
+        "  Dichteschätzung und Tone Mapping: {:.2} s",
+        start.elapsed().as_secs_f64()
+    );
+    Ok(Some(image))
+}
+
+fn percent(checkpoint: &Checkpoint) -> f64 {
+    100.0 * checkpoint.iterations as f64 / checkpoint.total().max(1) as f64
 }
 
 fn print_scene(scene: &Scene) {

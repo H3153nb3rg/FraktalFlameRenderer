@@ -12,6 +12,7 @@
 
 use std::io::{IsTerminal, Write};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use flame_core::progress::{Progress, Stage};
@@ -25,6 +26,10 @@ pub struct Bar {
     /// darf zur Zeit zeichnen und den Zustand ändern.
     state: Mutex<State>,
     enabled: bool,
+    /// Wird dieser Schalter gesetzt (Strg+C), hört der Renderer auf.
+    /// `&'static` heißt: Der Schalter lebt so lange wie das Programm, typisch
+    /// für eine `static`-Variable, auf die auch ein Signal-Handler zugreift.
+    stop: Option<&'static AtomicBool>,
 }
 
 struct State {
@@ -42,7 +47,16 @@ impl Bar {
                 drawn: None,
             }),
             enabled: std::io::stderr().is_terminal(),
+            stop: None,
         }
+    }
+
+    /// Der Balken meldet „abbrechen“, sobald `stop` gesetzt ist.
+    /// Nimmt `self` und gibt es zurück („Builder“-Stil):
+    /// `Bar::new().stopped_by(&FLAG)`.
+    pub fn stopped_by(mut self, stop: &'static AtomicBool) -> Self {
+        self.stop = Some(stop);
+        self
     }
 }
 
@@ -79,6 +93,10 @@ impl Progress for Bar {
             let _ = write!(err, "\r\x1b[2K{line}");
         }
         let _ = err.flush();
+    }
+
+    fn cancelled(&self) -> bool {
+        self.stop.is_some_and(|s| s.load(Ordering::Relaxed))
     }
 }
 

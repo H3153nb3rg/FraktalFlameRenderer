@@ -61,6 +61,19 @@ vier Bänder (je höchstens so groß, wie der Treiber pro Puffer erlaubt, meist
 Während des Renderns zeigt ein Balken im Terminal den Fortschritt und die
 geschätzte Restzeit.
 
+Lange Renders lassen sich unterbrechen und später fortsetzen:
+
+```sh
+cargo run --release -p flame-cli -- render spiral.flame -o spiral.tif --width 8419 -q 2000 --gpu --checkpoint spiral.ckpt
+```
+
+Mit `--checkpoint` wird der Zwischenstand alle 10 % in die Datei geschrieben.
+Strg+C speichert ihn und beendet das Programm (ein zweites Strg+C beendet
+sofort). Derselbe Befehl noch einmal setzt dort fort; passen Szene oder
+Einstellungen nicht zur Datei, bricht er mit einer Meldung ab. Ist das Bild
+gespeichert, wird der Checkpoint gelöscht. Er ist so groß wie das Histogramm
+(16 Byte pro Pixel mit Oversampling, bei A2 und 360 ppi rund 3,2 GB).
+
 Die Dichteschätzung (wie in flam3) glättet dünn besetzte Bereiche, sodass
 schon wenige Iterationen ein ruhiges Bild ergeben. Radius und Filter stehen
 in der Szene (`filter`) bzw. in der .flame-Datei und lassen sich mit
@@ -85,7 +98,7 @@ sie. Unter „Format“ steht die Bildgröße (mit Vorlagen für A2 bis A4 bei
 Szene gespeichert.
 
 „Datei → Bild rendern …“ rendert in Druckgröße als 16-Bit-TIFF oder -PNG,
-im Hintergrund und mit Fortschrittsbalken. „Datei → Speichern als …“
+im Hintergrund, mit Fortschrittsbalken und Knopf zum Abbrechen. „Datei → Speichern als …“
 schreibt die Szene als JSON, die `flame-cli` ebenso rendern kann.
 
 ![Der Editor](docs/editor.jpg)
@@ -120,7 +133,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 1. Erste Schritte mit wgpu: Chaos Game als Compute-Shader
 2. Vollständiger GPU-Kern mit großem Histogramm, Dichteschätzung, Tonemapping
 3. Editor mit egui
-4. Druck: 360/720 ppi, 16-Bit-TIFF mit ICC, Checkpoints
+4. Druck: 360/720 ppi, 16-Bit-TIFF, Checkpoints (fertig); ICC-Profil folgt
 5. Ausbau der Variationen (Portierung aus Fractorium und flam3)
 6. Animation und MP4-Export
 

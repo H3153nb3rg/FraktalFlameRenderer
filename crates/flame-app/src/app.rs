@@ -255,7 +255,14 @@ impl App {
                             .text(text)
                             .show_percentage(),
                     );
-                    ui.small(format!("{:.0} s", status.seconds()));
+                    ui.horizontal(|ui| {
+                        ui.small(format!("{:.0} s", status.seconds()));
+                        if status.is_cancelling() {
+                            ui.small("Bricht ab …");
+                        } else if ui.button("Abbrechen").clicked() {
+                            status.cancel();
+                        }
+                    });
                     if let Some(result) = status.take_result() {
                         d.result = Some(result);
                         d.running = None;
