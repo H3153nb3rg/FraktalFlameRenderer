@@ -1,6 +1,6 @@
 [package]
 name = "flame-app"
-description = "Editor mit egui (ab Phase 3)"
+description = "Editor mit egui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,10 @@ repository.workspace = true
 
 [dependencies]
 flame-core.workspace = true
+flame-gpu.workspace = true
+eframe.workspace = true
+rfd.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

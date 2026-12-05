@@ -68,6 +68,25 @@ in der Szene (`filter`) bzw. in der .flame-Datei und lassen sich mit
 
 ![Ohne (links) und mit Dichteschätzung (rechts), oben 20, unten 500 Iterationen pro Pixel](examples/dichteschaetzung-vergleich.png)
 
+### Editor
+
+```sh
+cargo run --release -p flame-app                       # mit Beispielszene
+cargo run --release -p flame-app -- examples/spiral.flame
+```
+
+Links stehen die Regler für Kamera, Tone Mapping, Filter und
+Transformationen, rechts die Vorschau. Sie rendert im Hintergrund in drei
+Stufen (10, 100, 1000 Iterationen pro Pixel), erst grob, dann fein, und
+fängt bei jeder Änderung neu an. Im Bild verschiebt Ziehen die Kamera, das
+Mausrad zoomt. „Datei → Speichern als …“ schreibt die Szene als JSON, die
+`flame-cli` dann in voller Größe rendert.
+
+![Der Editor](docs/editor.jpg)
+
+Unter Linux braucht der Editor die Pakete `libxkbcommon-x11-0` und
+`libgl1` (bzw. die Wayland-Gegenstücke).
+
 ### Referenzbilder
 
 `cargo test` rendert die Szenen in `crates/flame-core/tests/reference.rs`

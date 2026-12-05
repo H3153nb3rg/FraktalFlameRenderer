@@ -134,7 +134,18 @@ impl GpuRenderer {
     /// weil es auch im Browser läuft; in einem Kommandozeilenprogramm wollen
     /// wir einfach warten.
     pub fn new() -> Result<Self, GpuError> {
-        let instance = wgpu::Instance::default();
+        // Nur die „primären“ Schnittstellen (Vulkan, DirectX 12, Metal), nicht
+        // OpenGL: Über OpenGL laufen Compute-Shader nur eingeschränkt, und es
+        // verträgt sich nicht mit einem Fenster, das selbst schon OpenGL
+        // benutzt (wie der Editor). `with_env` lässt die Umgebungsvariable
+        // WGPU_BACKEND trotzdem eine andere Wahl treffen.
+        let instance = wgpu::Instance::new(
+            wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::PRIMARY,
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            }
+            .with_env(),
+        );
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
