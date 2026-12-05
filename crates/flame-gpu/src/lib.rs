@@ -11,12 +11,15 @@
 //!    `flush` das Festkomma-Histogramm ins f32-Histogramm.
 //!    Große Histogramme werden dabei in bis zu vier Bänder geteilt
 //!    ([`bands`]), weil ein einzelner Puffer nicht beliebig groß sein darf.
-//! 3. Am Ende wird das f32-Histogramm in den Arbeitsspeicher kopiert. Es hat
-//!    dasselbe Format wie beim CPU-Renderer, deshalb funktionieren
-//!    Dichteschätzung, Tone Mapping und Export unverändert.
+//! 3. Danach gibt es zwei Wege:
+//!    - [`GpuRenderer::render_image`] rechnet auch Dichteschätzung und Tone
+//!      Mapping auf der GPU (`post.wgsl`, siehe [`post`]) und kopiert nur das
+//!      fertige Bild in den Arbeitsspeicher. Das ist der schnelle Weg.
+//!    - [`GpuRenderer::render`] kopiert das f32-Histogramm in den
+//!      Arbeitsspeicher. Es hat dasselbe Format wie beim CPU-Renderer; so
+//!      lassen sich CPU und GPU in Tests vergleichen.
 //!
-//! Noch nicht drin: Dichteschätzung und Tone Mapping auf der GPU, ein Shader
-//! pro Szene mit nur den benutzten Variationen.
+//! Noch nicht drin: ein Shader pro Szene mit nur den benutzten Variationen.
 //!
 //! Wichtig zum Verständnis von wgpu: Fast alles passiert asynchron. Befehle
 //! werden in einen `CommandEncoder` geschrieben, mit `queue.submit` an die
@@ -25,15 +28,19 @@
 
 pub mod bands;
 pub mod buffers;
+pub mod post;
 
 use std::fmt;
+use std::time::Instant;
 
 use flame_core::Scene;
 use flame_core::render::{Geometry, Histogram, RenderOutput, RenderSettings};
+use flame_core::tonemap::Image;
 use wgpu::util::DeviceExt;
 
 use bands::{Bands, CELL_BYTES, MAX_BANDS};
 use buffers::{Round, SceneBuffers, ThreadState};
+use post::PostData;
 
 /// Anzahl GPU-Threads, also gleichzeitiger Ketten. Ein Vielfaches der
 /// Arbeitsgruppengröße 64 aus dem Shader.
@@ -47,6 +54,12 @@ pub const MAX_ITERATIONS_PER_THREAD: u32 = 128;
 /// Arbeitsgruppengrößen, wie im Shader (`@workgroup_size`).
 const CHAOS_GROUP: u32 = 64;
 const FLUSH_GROUP: u32 = 256;
+const DENSITY_GROUP: u32 = 8;
+const TONEMAP_GROUP: u32 = 16;
+
+/// Größe der Stücke, in denen große Puffer zurückgelesen werden. So braucht
+/// es keinen Zwischenpuffer von der Größe des ganzen Bildes.
+const READ_CHUNK: u64 = 64 << 20;
 
 #[derive(Debug)]
 pub enum GpuError {
@@ -55,6 +68,11 @@ pub enum GpuError {
     Device(String),
     /// Das Histogramm ist größer, als die Karte in einem Puffer erlaubt.
     HistogramTooLarge {
+        bytes: u64,
+        limit: u64,
+    },
+    /// Das fertige Bild ist größer, als die Karte in einem Puffer erlaubt.
+    ImageTooLarge {
         bytes: u64,
         limit: u64,
     },
@@ -75,6 +93,12 @@ impl fmt::Display for GpuError {
                 *bytes as f64 / 1e9,
                 *limit as f64 / 1e9
             ),
+            Self::ImageTooLarge { bytes, limit } => write!(
+                f,
+                "Bild mit {:.1} GB passt nicht in einen GPU-Puffer ({:.1} GB)",
+                *bytes as f64 / 1e9,
+                *limit as f64 / 1e9
+            ),
             Self::OutOfMemory(e) => write!(f, "zu wenig Grafikspeicher: {e}"),
             Self::Readback(e) => write!(f, "Ergebnis lässt sich nicht lesen: {e}"),
         }
@@ -91,8 +115,12 @@ pub struct GpuRenderer {
     layout: wgpu::BindGroupLayout,
     chaos: wgpu::ComputePipeline,
     flush: wgpu::ComputePipeline,
-    /// Größe eines Histogramm-Bandes in Bytes, höchstens so viel wie die
-    /// Karte pro Puffer erlaubt.
+    post_layout: wgpu::BindGroupLayout,
+    density: wgpu::ComputePipeline,
+    tonemap: wgpu::ComputePipeline,
+    /// So groß darf ein Puffer laut Karte höchstens sein.
+    max_buffer_bytes: u64,
+    /// Größe eines Histogramm-Bandes in Bytes, höchstens `max_buffer_bytes`.
     max_band_bytes: u64,
     /// Name der Karte und des Backends, z. B. für die Ausgabe der CLI.
     pub adapter_name: String,
@@ -124,33 +152,28 @@ impl GpuRenderer {
         }))
         .map_err(|e| GpuError::Device(e.to_string()))?;
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("chaos.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("chaos.wgsl").into()),
-        });
-
-        let layout = bind_group_layout(&device);
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("flame"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        // Zwei Pipelines aus demselben Shader, je ein Einstiegspunkt.
-        let pipeline = |entry: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                module: &shader,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        let chaos = pipeline("chaos");
-        let flush = pipeline("flush");
+        // Zwei Shader mit je zwei Einstiegspunkten. Bindungen in chaos.wgsl:
+        // 0 Uniform, 1–4 nur lesen, 5–14 auch schreiben. In post.wgsl:
+        // 0 Uniform, 1–7 nur lesen, 8–12 auch schreiben.
+        let layout = bind_group_layout(&device, 1..=4, 5..=14);
+        let post_layout = bind_group_layout(&device, 1..=7, 8..=12);
+        let [chaos, flush] = pipelines(
+            &device,
+            &layout,
+            "chaos.wgsl",
+            include_str!("chaos.wgsl"),
+            ["chaos", "flush"],
+        );
+        let [density, tonemap] = pipelines(
+            &device,
+            &post_layout,
+            "post.wgsl",
+            include_str!("post.wgsl"),
+            ["density", "tonemap"],
+        );
 
         let limits = device.limits();
-        let max_band_bytes = limits
+        let max_buffer_bytes = limits
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size);
 
@@ -160,7 +183,11 @@ impl GpuRenderer {
             layout,
             chaos,
             flush,
-            max_band_bytes,
+            post_layout,
+            density,
+            tonemap,
+            max_buffer_bytes,
+            max_band_bytes: max_buffer_bytes,
             adapter_name,
         })
     }
@@ -182,6 +209,59 @@ impl GpuRenderer {
         scene: &Scene,
         settings: &RenderSettings,
     ) -> Result<RenderOutput, GpuError> {
+        let run = self.chaos_game(scene, settings)?;
+        let cells = self.read_histogram(&run.gpu, &run.bands)?;
+        Ok(RenderOutput {
+            histogram: Histogram {
+                width: run.bands.width,
+                height: run.bands.height,
+                cells,
+            },
+            geometry: run.geometry,
+            iterations: run.iterations,
+            // Der Shader zählt Neustarts nicht mit; dafür bräuchte es noch
+            // einen Zähler-Puffer. Bisher nicht nötig.
+            restarts: 0,
+            // Bei der GPU steht hier die Zahl der Übertragungen statt Threads.
+            workers: run.flushes,
+        })
+    }
+
+    /// Rendert das fertige Bild komplett auf der GPU: Chaos Game,
+    /// Dichteschätzung und Tone Mapping. Gegenstück zu `render` plus
+    /// [`flame_core::tonemap::tone_map`].
+    pub fn render_image(
+        &self,
+        scene: &Scene,
+        settings: &RenderSettings,
+    ) -> Result<GpuImage, GpuError> {
+        // Vorher prüfen, damit nicht erst nach dem Chaos Game ein Fehler kommt.
+        let image_bytes = u64::from(settings.width) * u64::from(settings.height) * 8;
+        if image_bytes > self.max_buffer_bytes {
+            return Err(GpuError::ImageTooLarge {
+                bytes: image_bytes,
+                limit: self.max_buffer_bytes,
+            });
+        }
+
+        let start = Instant::now();
+        let run = self.chaos_game(scene, settings)?;
+        let chaos_seconds = start.elapsed().as_secs_f64();
+
+        let start = Instant::now();
+        let data = PostData::new(scene, settings, &run.geometry, run.bands.rows);
+        let image = self.post_process(&run.gpu, &data, image_bytes)?;
+        Ok(GpuImage {
+            image,
+            iterations: run.iterations,
+            flushes: run.flushes,
+            chaos_seconds,
+            post_seconds: start.elapsed().as_secs_f64(),
+        })
+    }
+
+    /// Das Chaos Game. Das Ergebnis bleibt auf der Grafikkarte.
+    fn chaos_game(&self, scene: &Scene, settings: &RenderSettings) -> Result<ChaosRun, GpuError> {
         let geometry = Geometry::new(scene, settings);
         let (hw, hh) = geometry.histogram_size();
         let bands =
@@ -257,20 +337,110 @@ impl GpuRenderer {
             }
         }
 
-        let cells = self.read_histogram(&gpu, &bands)?;
-        Ok(RenderOutput {
-            histogram: Histogram {
-                width: hw,
-                height: hh,
-                cells,
-            },
+        Ok(ChaosRun {
+            gpu,
+            bands,
             geometry,
             iterations: total,
-            // Der Shader zählt Neustarts nicht mit; dafür bräuchte es noch
-            // einen Zähler-Puffer. Bisher nicht nötig.
-            restarts: 0,
-            // Bei der GPU steht hier die Zahl der Übertragungen statt Threads.
-            workers: flushes,
+            flushes,
+        })
+    }
+
+    /// Dichteschätzung und Tone Mapping auf dem Histogramm, das
+    /// `chaos_game` auf der Karte hinterlassen hat.
+    fn post_process(
+        &self,
+        gpu: &GpuBuffers,
+        data: &PostData,
+        image_bytes: u64,
+    ) -> Result<Image, GpuError> {
+        use wgpu::BufferUsages as U;
+
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let init = |label: &str, contents: &[u8], usage| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage,
+                })
+        };
+        let params = init(
+            "post_params",
+            bytemuck::bytes_of(&data.params),
+            U::UNIFORM | U::COPY_DST,
+        );
+        let kernels = init("kernels", bytemuck::cast_slice(&data.kernels), U::STORAGE);
+        let coefs = init("coefs", bytemuck::cast_slice(&data.coefs), U::STORAGE);
+        let spatial = init("spatial", bytemuck::cast_slice(&data.spatial), U::STORAGE);
+        let image = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("image"),
+            size: image_bytes,
+            usage: U::STORAGE | U::COPY_SRC,
+            mapped_at_creation: false,
+        });
+
+        // Reihenfolge = Bindungsnummer in post.wgsl. `hist` wird hier zum
+        // Ergebnis der Dichteschätzung (`out0`…`out3`).
+        let mut bound = vec![&params, &kernels, &coefs, &spatial];
+        bound.extend(&gpu.accum);
+        bound.extend(&gpu.hist);
+        bound.push(&image);
+        let bind_group = self.bind_group(&self.post_layout, &bound);
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(GpuError::OutOfMemory(error.to_string()));
+        }
+
+        // Dichteschätzung: viele kleine Dispatches, jeder mit eigenen
+        // Parametern (Schachbrettfarbe, erste Kachelzeile). Jeder wird
+        // einzeln abgeschickt, weil `write_buffer` erst beim nächsten
+        // `submit` wirkt.
+        for d in data.dispatches() {
+            let p = data.density_params(&d);
+            self.queue.write_buffer(&params, 0, bytemuck::bytes_of(&p));
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.set_pipeline(&self.density);
+                pass.dispatch_workgroups(
+                    d.cols.div_ceil(DENSITY_GROUP),
+                    d.rows.div_ceil(DENSITY_GROUP),
+                    1,
+                );
+            }
+            self.queue.submit([encoder.finish()]);
+        }
+
+        // Tone Mapping: ein Thread je Bildpixel.
+        let (width, height) = (data.params.width, data.params.height);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_pipeline(&self.tonemap);
+            pass.dispatch_workgroups(
+                width.div_ceil(TONEMAP_GROUP),
+                height.div_ceil(TONEMAP_GROUP),
+                1,
+            );
+        }
+        self.queue.submit([encoder.finish()]);
+
+        // Je Pixel zwei u32 mit vier 16-Bit-Werten (R, G, B, unbenutzt).
+        let mut pixels = Vec::with_capacity(width as usize * height as usize);
+        self.read_chunks(&image, image_bytes, |bytes| {
+            let words: &[u16] = bytemuck::cast_slice(bytes);
+            pixels.extend(
+                words
+                    .chunks_exact(4)
+                    .map(|p| [p[0], p[1], p[2]].map(|v| f32::from(v) / 65535.0)),
+            );
+        })?;
+        Ok(Image {
+            width,
+            height,
+            pixels,
         })
     }
 
@@ -368,19 +538,7 @@ impl GpuRenderer {
         bound.extend(&hist);
         bound.extend(&accum);
         bound.push(&stats);
-        let entries: Vec<wgpu::BindGroupEntry> = bound
-            .iter()
-            .enumerate()
-            .map(|(i, b)| wgpu::BindGroupEntry {
-                binding: i as u32,
-                resource: b.as_entire_binding(),
-            })
-            .collect();
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("flame"),
-            layout: &self.layout,
-            entries: &entries,
-        });
+        let bind_group = self.bind_group(&self.layout, &bound);
 
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(GpuError::OutOfMemory(error.to_string()));
@@ -388,6 +546,7 @@ impl GpuRenderer {
 
         Ok(GpuBuffers {
             params,
+            hist,
             accum,
             stats,
             stats_staging,
@@ -402,25 +561,70 @@ impl GpuRenderer {
         // Platzhalter, weil der Shader immer vier Bindungen erwartet.
         // `enumerate` liefert zu jedem Element seine Nummer `k` mit.
         for (k, accum) in gpu.accum.iter().take(bands.count).enumerate() {
-            let bytes = bands.band_bytes(k);
-            // Ein Puffer, den die CPU lesen darf („staging“). Nur für dieses
-            // Band, damit nicht das ganze Histogramm doppelt im Speicher liegt.
-            let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("staging"),
-                size: bytes,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            encoder.copy_buffer_to_buffer(accum, 0, &staging, 0, bytes);
-            self.queue.submit([encoder.finish()]);
-
-            let view = self.read_staging(&staging)?;
-            // Die Bytes als f32 lesen und je 4 zu einer Zelle zusammenfassen.
-            let floats: &[f32] = bytemuck::cast_slice(&view);
-            cells.extend(floats.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]));
+            self.read_chunks(accum, bands.band_bytes(k), |bytes| {
+                // Die Bytes als f32 lesen und je 4 zu einer Zelle zusammenfassen.
+                let floats: &[f32] = bytemuck::cast_slice(bytes);
+                cells.extend(floats.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]));
+            })?;
         }
         Ok(cells)
+    }
+
+    /// Liest die ersten `size` Bytes eines Puffers in Stücken von höchstens
+    /// [`READ_CHUNK`] Bytes und gibt jedes Stück an `f`.
+    ///
+    /// `impl FnMut(&[u8])` heißt: irgendeine Funktion oder Closure, die ein
+    /// Stück Bytes bekommt und dabei Variablen von außen verändern darf
+    /// (`Mut`), hier z. B. einen `Vec` mit Ergebnissen.
+    fn read_chunks(
+        &self,
+        buffer: &wgpu::Buffer,
+        size: u64,
+        mut f: impl FnMut(&[u8]),
+    ) -> Result<(), GpuError> {
+        // Ein Puffer, den die CPU lesen darf („staging“). Die GPU kopiert
+        // Stück für Stück hinein, die CPU liest es danach aus.
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staging"),
+            size: size.min(READ_CHUNK),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut offset = 0;
+        while offset < size {
+            let len = (size - offset).min(READ_CHUNK);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(buffer, offset, &staging, 0, len);
+            self.queue.submit([encoder.finish()]);
+            {
+                let view = self.read_staging(&staging)?;
+                f(&view[..len as usize]);
+            }
+            staging.unmap();
+            offset += len;
+        }
+        Ok(())
+    }
+
+    /// Verbindet Puffer mit den Bindungen 0, 1, 2, … eines Layouts.
+    fn bind_group(
+        &self,
+        layout: &wgpu::BindGroupLayout,
+        bound: &[&wgpu::Buffer],
+    ) -> wgpu::BindGroup {
+        let entries: Vec<wgpu::BindGroupEntry> = bound
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout,
+            entries: &entries,
+        })
     }
 
     /// Wartet, bis die GPU fertig ist, und gibt den Inhalt eines
@@ -444,9 +648,32 @@ impl GpuRenderer {
     }
 }
 
+/// Ergebnis von [`GpuRenderer::render_image`].
+pub struct GpuImage {
+    pub image: Image,
+    pub iterations: u64,
+    /// Wie oft das u32-Histogramm ins f32-Histogramm übertragen wurde.
+    pub flushes: usize,
+    pub chaos_seconds: f64,
+    /// Dichteschätzung, Tone Mapping und Zurücklesen des Bildes.
+    pub post_seconds: f64,
+}
+
+/// Was das Chaos Game auf der Karte hinterlässt.
+struct ChaosRun {
+    gpu: GpuBuffers,
+    bands: Bands,
+    geometry: Geometry,
+    iterations: u64,
+    flushes: usize,
+}
+
 /// Die Puffer, die nach dem Hochladen noch gebraucht werden.
 struct GpuBuffers {
     params: wgpu::Buffer,
+    /// u32-Histogramm; nach dem Chaos Game leer und frei für die
+    /// Dichteschätzung.
+    hist: Vec<wgpu::Buffer>,
     accum: Vec<wgpu::Buffer>,
     stats: wgpu::Buffer,
     stats_staging: wgpu::Buffer,
@@ -477,10 +704,46 @@ fn flush_groups(values: u64) -> (u32, u32) {
     (x as u32, y as u32)
 }
 
-/// Beschreibt die Bindungen aus `chaos.wgsl`: 0 ist ein Uniform-Puffer,
-/// 1 bis 4 werden nur gelesen, ab 5 auch beschrieben (Zustände, vier
-/// u32-Bänder, vier f32-Bänder, Statistik).
-fn bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+/// Übersetzt einen Shader und legt für jeden Einstiegspunkt eine Pipeline an.
+///
+/// `[&str; N]` mit `const N: usize` ist ein Array fester Länge, dessen Länge
+/// der Aufrufer bestimmt; zurück kommen genauso viele Pipelines, die man mit
+/// `let [a, b] = …` direkt auspacken kann.
+fn pipelines<const N: usize>(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    source: &str,
+    entries: [&str; N],
+) -> [wgpu::ComputePipeline; N] {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    entries.map(|entry| {
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&pipeline_layout),
+            module: &shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    })
+}
+
+/// Beschreibt die Bindungen eines Shaders: 0 ist ein Uniform-Puffer, die
+/// Nummern in `read` werden nur gelesen, die in `write` auch beschrieben.
+fn bind_group_layout(
+    device: &wgpu::Device,
+    read: std::ops::RangeInclusive<u32>,
+    write: std::ops::RangeInclusive<u32>,
+) -> wgpu::BindGroupLayout {
     let entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -491,11 +754,11 @@ fn bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         },
         count: None,
     };
-    let read = wgpu::BufferBindingType::Storage { read_only: true };
-    let write = wgpu::BufferBindingType::Storage { read_only: false };
+    let read_only = wgpu::BufferBindingType::Storage { read_only: true };
+    let read_write = wgpu::BufferBindingType::Storage { read_only: false };
     let mut entries = vec![entry(0, wgpu::BufferBindingType::Uniform)];
-    entries.extend((1..=4).map(|b| entry(b, read)));
-    entries.extend((5..=14).map(|b| entry(b, write)));
+    entries.extend(read.map(|b| entry(b, read_only)));
+    entries.extend(write.map(|b| entry(b, read_write)));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("flame"),
         entries: &entries,

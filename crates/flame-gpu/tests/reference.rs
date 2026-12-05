@@ -1,6 +1,7 @@
 //! Die GPU muss dieselben Bilder liefern wie der CPU-Renderer: Sie rendert
-//! die Referenzszenen und wird mit denselben Referenzbildern und Toleranzen
-//! verglichen wie die CPU (siehe `flame_core::compare`).
+//! die Referenzszenen komplett (Chaos Game, Dichteschätzung, Tone Mapping)
+//! und wird mit denselben Referenzbildern und Toleranzen verglichen wie die
+//! CPU (siehe `flame_core::compare`).
 //!
 //! Ohne Grafikkarte (z. B. auf CI-Rechnern) wird der Test übersprungen. Unter
 //! Linux genügt der Software-Treiber lavapipe (`mesa-vulkan-drivers`).
@@ -11,7 +12,7 @@ use flame_core::Scene;
 use flame_core::compare::{REFERENCE_CASES, compare, difference, reference_settings};
 use flame_core::export::{read_png16, write_png16};
 use flame_core::import::flam3::parse_flam3;
-use flame_core::tonemap::tone_map;
+use flame_core::tonemap::{Image, tone_map};
 use flame_gpu::GpuRenderer;
 
 fn workspace() -> PathBuf {
@@ -44,8 +45,7 @@ fn gpu_matches_cpu_references() {
 
     for case in REFERENCE_CASES {
         let scene = load_scene(&workspace().join(case.scene));
-        let out = gpu.render(&scene, &settings).unwrap();
-        let image = tone_map(&out.histogram, &scene, &settings);
+        let image = gpu.render_image(&scene, &settings).unwrap().image;
 
         let reference = workspace()
             .join("crates/flame-core/tests/reference")
@@ -128,4 +128,68 @@ fn bands_give_the_same_histogram() {
         whole.histogram == split.histogram,
         "Bänder verändern das Bild"
     );
+}
+
+/// Größte Abweichung zweier Bilder in einem Kanal, und die mittlere.
+fn pixel_difference(a: &Image, b: &Image) -> (f32, f32) {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let diffs: Vec<f32> = a
+        .pixels
+        .iter()
+        .zip(&b.pixels)
+        .flat_map(|(p, q)| (0..3).map(move |k| (p[k] - q[k]).abs()))
+        .collect();
+    let max = diffs.iter().copied().fold(0.0, f32::max);
+    (max, diffs.iter().sum::<f32>() / diffs.len() as f32)
+}
+
+/// Dichteschätzung und Tone Mapping für sich: Aus demselben Histogramm
+/// müssen CPU (f64) und GPU (f32) fast dasselbe Bild machen. Das ist viel
+/// strenger als der Vergleich mit den Referenzbildern, weil hier kein
+/// Rauschen dazwischenkommt.
+#[test]
+fn gpu_tone_mapping_matches_cpu() {
+    let Ok(gpu) = GpuRenderer::new() else {
+        eprintln!("Übersprungen: keine Grafikkarte");
+        return;
+    };
+    let settings = reference_settings();
+    for case in REFERENCE_CASES {
+        let mut scene = load_scene(&workspace().join(case.scene));
+        // Einmal mit und einmal ohne Dichteschätzung.
+        for radius in [scene.filter.estimator_radius, 0.0] {
+            scene.filter.estimator_radius = radius;
+            scene.filter.estimator_minimum = scene.filter.estimator_minimum.min(radius);
+            let hist = gpu.render(&scene, &settings).unwrap().histogram;
+            let cpu = tone_map(&hist, &scene, &settings);
+            let image = gpu.render_image(&scene, &settings).unwrap().image;
+            let (max, mean) = pixel_difference(&cpu, &image);
+            println!(
+                "{} (Radius {radius}): größte {max:e}, Mittel {mean:e}",
+                case.name
+            );
+            // Die GPU liefert schon gerundete 16-Bit-Werte, die CPU noch f32.
+            // Eine 16-Bit-Stufe ist 1,5 · 10⁻⁵; Runden allein macht also bis
+            // zu einer halben Stufe aus, im Mittel eine viertel (≈ 3,8 · 10⁻⁶).
+            // Mehr als eine Stufe darf f32 statt f64 nicht kosten.
+            assert!(max < 1.6e-5 && mean < 6e-6, "{}: {max} / {mean}", case.name);
+        }
+    }
+}
+
+/// Auch die Dichteschätzung muss über Bandgrenzen hinweg bitgleich sein.
+#[test]
+fn bands_give_the_same_image() {
+    let Ok(mut gpu) = GpuRenderer::new() else {
+        eprintln!("Übersprungen: keine Grafikkarte");
+        return;
+    };
+    let scene = load_scene(&workspace().join("examples/spiral.flame"));
+    let settings = reference_settings();
+    let whole = gpu.render_image(&scene, &settings).unwrap().image;
+
+    let (w, h) = flame_core::render::Geometry::new(&scene, &settings).histogram_size();
+    gpu.set_max_band_bytes((h.div_ceil(3) * w * 16) as u64);
+    let split = gpu.render_image(&scene, &settings).unwrap().image;
+    assert!(whole == split, "Bänder verändern das Bild");
 }

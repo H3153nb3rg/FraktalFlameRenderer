@@ -46,19 +46,13 @@ pub fn tone_map(hist: &Histogram, scene: &Scene, settings: &RenderSettings) -> I
     let tm = &scene.tone_map;
 
     // Schritt 1: log-skalieren und Dichteschätzung.
-    // Fläche des Bildausschnitts in Welteinheiten² (ohne Rand).
-    let area = scene.camera.width * scene.camera.width * height as f64 / width as f64;
-    let scale = LogScale {
-        k1: tm.brightness * 268.0 / 256.0,
-        k2: (os * os) as f64 / (area * settings.quality),
-    };
+    let scale = log_scale(scene, settings);
     let kernels = DensityKernels::new(&scene.filter, os);
     let accum = density::estimate(hist, kernels.as_ref(), os, scale);
 
-    // Schritt 2: Rekonstruktionsfilter. Der Kern für Pixel (x, y) beginnt
-    // `offset` Zellen vor dessen erster Zelle, damit er mittig liegt.
+    // Schritt 2: Rekonstruktionsfilter.
     let filter = SpatialFilter::new(scene.filter.spatial_radius, os);
-    let offset = geo.gutter - (filter.size - os) / 2;
+    let offset = filter_offset(&geo, &filter);
 
     let g = 1.0 / tm.gamma;
     let mut pixels = vec![[0.0f32; 3]; width * height];
@@ -90,6 +84,24 @@ pub fn tone_map(hist: &Histogram, scene: &Scene, settings: &RenderSettings) -> I
         height: settings.height,
         pixels,
     }
+}
+
+/// Konstanten der Log-Skalierung (Schritt 1) für Szene und Einstellungen.
+pub fn log_scale(scene: &Scene, settings: &RenderSettings) -> LogScale {
+    let os = f64::from(settings.oversample);
+    // Fläche des Bildausschnitts in Welteinheiten² (ohne Rand).
+    let area = scene.camera.width * scene.camera.width * f64::from(settings.height)
+        / f64::from(settings.width);
+    LogScale {
+        k1: scene.tone_map.brightness * 268.0 / 256.0,
+        k2: os * os / (area * settings.quality),
+    }
+}
+
+/// Der Rekonstruktionsfilter für Pixel (x, y) beginnt bei Zelle
+/// `(offset + x·os, offset + y·os)`, so liegt er mittig über dessen Zellen.
+pub fn filter_offset(geo: &Geometry, filter: &SpatialFilter) -> usize {
+    geo.gutter - (filter.size - geo.oversample) / 2
 }
 
 /// Schritte 3 bis 5 für einen Pixel. `acc` ist [R, G, B, Dichte].

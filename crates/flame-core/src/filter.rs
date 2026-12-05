@@ -141,12 +141,27 @@ impl DensityKernels {
 
     /// Der passende Kern für eine Dichte (Treffer in der Umgebung einer Zelle).
     pub fn select(&self, density: f64) -> &DensityKernel {
+        &self.kernels[self.index_for(density)]
+    }
+
+    /// Nummer des Kerns für eine Dichte. Der GPU-Shader rechnet genau so
+    /// (`kernel_index` in `post.wgsl`).
+    pub fn index_for(&self, density: f64) -> usize {
         let index = if density <= DE_THRESH {
             (density.ceil() as usize).saturating_sub(1)
         } else {
             DE_THRESH as usize + (density - DE_THRESH).powf(self.curve) as usize
         };
-        &self.kernels[index.min(self.kernels.len() - 1)]
+        index.min(self.kernels.len() - 1)
+    }
+
+    /// Alle Kerne, vom breitesten zum schmalsten (für die GPU).
+    pub fn kernels(&self) -> &[DensityKernel] {
+        &self.kernels
+    }
+
+    pub fn curve(&self) -> f64 {
+        self.curve
     }
 
     /// Größter Kernradius in Zellen; so breit muss der Rand des Histogramms sein.
