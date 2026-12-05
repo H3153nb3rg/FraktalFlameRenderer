@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 flame-core.workspace = true
+flame-gpu.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 

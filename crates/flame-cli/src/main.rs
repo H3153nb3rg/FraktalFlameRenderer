@@ -76,6 +76,9 @@ struct RenderArgs {
     /// Speicher für Histogramme in GiB; begrenzt die Zahl paralleler Threads.
     #[arg(long, default_value_t = 4.0)]
     memory_gib: f64,
+    /// Chaos Game auf der Grafikkarte rechnen (wgpu) statt auf der CPU.
+    #[arg(long)]
+    gpu: bool,
 }
 
 fn main() -> ExitCode {
@@ -212,15 +215,27 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
         settings.total_iterations() as f64 / 1e6
     );
 
-    let start = Instant::now();
-    let out = render(scene, &settings);
+    let mut start = Instant::now();
+    let out = if args.gpu {
+        let gpu = flame_gpu::GpuRenderer::new().map_err(|e| e.to_string())?;
+        println!("  Grafikkarte: {}", gpu.adapter_name);
+        // Ohne das Öffnen der Karte messen, das zählt nicht zum Rendern.
+        start = Instant::now();
+        gpu.render(scene, &settings).map_err(|e| e.to_string())?
+    } else {
+        render(scene, &settings)
+    };
     let t_render = start.elapsed();
-    println!(
-        "  Chaos Game: {:.2} s mit {} Thread(s), {} Neustarts",
-        t_render.as_secs_f64(),
-        out.workers,
-        out.restarts
-    );
+    if args.gpu {
+        println!("  Chaos Game (GPU): {:.2} s", t_render.as_secs_f64());
+    } else {
+        println!(
+            "  Chaos Game: {:.2} s mit {} Thread(s), {} Neustarts",
+            t_render.as_secs_f64(),
+            out.workers,
+            out.restarts
+        );
+    }
 
     let start = Instant::now();
     let image = tone_map(&out.histogram, scene, &settings);

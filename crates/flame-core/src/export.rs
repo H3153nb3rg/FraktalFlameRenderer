@@ -19,7 +19,10 @@ use crate::tonemap::Image;
 pub enum ExportError {
     Io(std::io::Error),
     Png(png::EncodingError),
+    PngRead(png::DecodingError),
     Tiff(tiff::TiffError),
+    /// Ein gelesenes PNG ist nicht 16 Bit RGB.
+    NotRgb16,
     /// Dateiendung, zu der es kein Format gibt.
     UnknownFormat(String),
 }
@@ -29,6 +32,8 @@ impl std::fmt::Display for ExportError {
         match self {
             Self::Io(e) => write!(f, "Datei: {e}"),
             Self::Png(e) => write!(f, "PNG: {e}"),
+            Self::PngRead(e) => write!(f, "PNG lesen: {e}"),
+            Self::NotRgb16 => write!(f, "PNG ist nicht 16 Bit RGB"),
             Self::Tiff(e) => write!(f, "TIFF: {e}"),
             Self::UnknownFormat(ext) => {
                 write!(
@@ -51,6 +56,12 @@ impl From<std::io::Error> for ExportError {
 impl From<png::EncodingError> for ExportError {
     fn from(e: png::EncodingError) -> Self {
         Self::Png(e)
+    }
+}
+
+impl From<png::DecodingError> for ExportError {
+    fn from(e: png::DecodingError) -> Self {
+        Self::PngRead(e)
     }
 }
 
@@ -157,6 +168,28 @@ pub fn write_tiff16<W: Write + Seek>(
     }
     tiff.write_data(&to_u16(image))?;
     Ok(())
+}
+
+/// Liest ein 16-Bit-RGB-PNG zurück in ein [`Image`], z. B. Referenzbilder.
+pub fn read_png16(path: &Path) -> Result<Image, ExportError> {
+    let file = std::io::BufReader::new(File::open(path)?);
+    let mut reader = png::Decoder::new(file).read_info()?;
+    let size = reader.output_buffer_size().unwrap_or(0);
+    let mut buf = vec![0; size];
+    let info = reader.next_frame(&mut buf)?;
+    if info.bit_depth != png::BitDepth::Sixteen || info.color_type != png::ColorType::Rgb {
+        return Err(ExportError::NotRgb16);
+    }
+    // Je zwei Bytes (big endian) ergeben einen Wert, je drei Werte ein Pixel.
+    let values: Vec<f32> = buf[..info.buffer_size()]
+        .chunks_exact(2)
+        .map(|b| f32::from(u16::from_be_bytes([b[0], b[1]])) / 65535.0)
+        .collect();
+    Ok(Image {
+        width: info.width,
+        height: info.height,
+        pixels: values.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect(),
+    })
 }
 
 #[cfg(test)]

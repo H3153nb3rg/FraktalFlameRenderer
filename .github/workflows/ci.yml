@@ -22,6 +22,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # Software-Vulkan (lavapipe), damit die GPU-Tests auch ohne Grafikkarte laufen.
+      - name: Vulkan-Software-Treiber
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

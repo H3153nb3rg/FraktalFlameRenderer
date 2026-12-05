@@ -7,8 +7,8 @@ nichtlinearen Variationen), gebaut für **großformatige Drucke** bis A2 bei
 Geschrieben in **Rust**, gerendert auf der GPU über **wgpu**
 (DirectX 12, Vulkan, Metal), Oberfläche mit **egui**. Lizenz: GPL-3.0.
 
-> Status: Phase 0. Es gibt das Szenenmodell, den .flame-Import, die ersten
-> Variationen und einen CPU-Renderer mit 16-Bit-PNG-Ausgabe über die Kommandozeile.
+> Status: Phase 1. CPU-Referenz-Renderer mit Dichteschätzung, 16-Bit-TIFF/PNG,
+> .flame-Import und Referenzbildern; das Chaos Game läuft auch auf der GPU (`--gpu`).
 
 ![Beispiel: examples/spiral.flame](examples/spiral.png)
 
@@ -38,6 +38,7 @@ Rendern (immer mit `--release`, sonst ist es um ein Vielfaches langsamer):
 ```sh
 cargo run --release -p flame-cli -- render examples/spiral.flame -o spiral.png --width 1600 -q 500
 cargo run --release -p flame-cli -- render examples/spiral.flame -o spiral.tif --width 8419 -q 1000 --dpi 360
+cargo run --release -p flame-cli -- render examples/spiral.flame -o spiral.png --width 1600 -q 2000 --gpu
 cargo run --release -p flame-cli -- render --help
 ```
 
@@ -47,7 +48,10 @@ bei 360 dpi sind die lange Seite von A2.
 
 `-q` (Iterationen pro Pixel) bestimmt das Rauschen: 100 für eine Vorschau,
 1000 und mehr für ein sauberes Bild. Der CPU-Renderer ist die Referenz zum
-Lernen und Vergleichen; für A2-Drucke ist später die GPU zuständig.
+Lernen und Vergleichen. Mit `--gpu` rechnet die Grafikkarte das Chaos Game
+(wgpu: Vulkan, DirectX 12 oder Metal); Dichteschätzung und Tone Mapping laufen
+vorerst weiter auf der CPU. Das Histogramm muss dafür noch in einen
+GPU-Puffer passen; A2-Größen kommen mit Phase 2.
 
 Die Dichteschätzung (wie in flam3) glättet dünn besetzte Bereiche, sodass
 schon wenige Iterationen ein ruhiges Bild ergeben. Radius und Filter stehen

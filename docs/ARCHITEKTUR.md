@@ -30,6 +30,19 @@ Kurzfassung des Konzepts vom 4.12.2026.
 4. **Dichteschätzung, Tonemapping, Downsampling** im Float.
 5. **Export** als 16-Bit-TIFF/PNG, später Bildsequenz und ffmpeg für Video.
 
+## GPU-Chaos-Game (Phase 1, `flame-gpu`)
+
+- 65 536 GPU-Threads, jeder eine eigene Kette mit xoshiro128**-Zufallszahlen;
+  der Zustand bleibt zwischen den Runden im Puffer `states`.
+- Treffer per `atomicAdd` in ein u32-Histogramm als Festkomma (Wert · 256).
+  Eine Runde hat höchstens 2²³ Iterationen, damit selbst eine einzelne Zelle
+  nicht überlaufen kann. Danach addiert der Pass `flush` alles in ein
+  f32-Histogramm und leert das u32-Histogramm.
+- Das f32-Histogramm wird am Ende in den RAM kopiert; Dichteschätzung und Tone
+  Mapping sind dieselben wie beim CPU-Renderer.
+- Die GPU wird gegen dieselben Referenzbilder getestet wie die CPU; in der CI
+  unter Linux mit dem Software-Treiber lavapipe.
+
 ## Speicherbedarf (Histogramm, 16 Byte pro Pixel)
 
 | Stufe | Pixel | Histogramm |
