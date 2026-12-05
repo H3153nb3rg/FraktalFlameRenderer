@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! flame-cli info   <datei>                 Szene prüfen und beschreiben
-//! flame-cli render <datei> -o bild.tif     Szene rendern (CPU), .tif oder .png
+//! flame-cli render <datei> -o bild.tif     Szene rendern, .tif oder .png (--gpu)
 //! ```
 //!
 //! `<datei>` ist eine Szene im eigenen JSON-Format oder eine flam3-Datei
@@ -76,7 +76,7 @@ struct RenderArgs {
     /// Speicher für Histogramme in GiB; begrenzt die Zahl paralleler Threads.
     #[arg(long, default_value_t = 4.0)]
     memory_gib: f64,
-    /// Chaos Game auf der Grafikkarte rechnen (wgpu) statt auf der CPU.
+    /// Auf der Grafikkarte rendern (wgpu) statt auf der CPU.
     #[arg(long)]
     gpu: bool,
 }
@@ -215,34 +215,38 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
         settings.total_iterations() as f64 / 1e6
     );
 
-    let mut start = Instant::now();
-    let out = if args.gpu {
+    let image = if args.gpu {
         let gpu = flame_gpu::GpuRenderer::new().map_err(|e| e.to_string())?;
         println!("  Grafikkarte: {}", gpu.adapter_name);
-        // Ohne das Öffnen der Karte messen, das zählt nicht zum Rendern.
-        start = Instant::now();
-        gpu.render(scene, &settings).map_err(|e| e.to_string())?
+        let out = gpu
+            .render_image(scene, &settings)
+            .map_err(|e| e.to_string())?;
+        println!(
+            "  Chaos Game (GPU): {:.2} s, {} Übertragung(en)",
+            out.chaos_seconds, out.flushes
+        );
+        println!(
+            "  Dichteschätzung und Tone Mapping (GPU): {:.2} s",
+            out.post_seconds
+        );
+        out.image
     } else {
-        render(scene, &settings)
-    };
-    let t_render = start.elapsed();
-    if args.gpu {
-        println!("  Chaos Game (GPU): {:.2} s", t_render.as_secs_f64());
-    } else {
+        let start = Instant::now();
+        let out = render(scene, &settings);
         println!(
             "  Chaos Game: {:.2} s mit {} Thread(s), {} Neustarts",
-            t_render.as_secs_f64(),
+            start.elapsed().as_secs_f64(),
             out.workers,
             out.restarts
         );
-    }
-
-    let start = Instant::now();
-    let image = tone_map(&out.histogram, scene, &settings);
-    println!(
-        "  Dichteschätzung und Tone Mapping: {:.2} s",
-        start.elapsed().as_secs_f64()
-    );
+        let start = Instant::now();
+        let image = tone_map(&out.histogram, scene, &settings);
+        println!(
+            "  Dichteschätzung und Tone Mapping: {:.2} s",
+            start.elapsed().as_secs_f64()
+        );
+        image
+    };
 
     let start = Instant::now();
     save_image(&image, &args.output, args.dpi).map_err(|e| e.to_string())?;

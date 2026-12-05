@@ -45,8 +45,18 @@ Kurzfassung des Konzepts vom 4.12.2026.
 - `flush` läuft nicht mehr nach jeder Runde, sondern adaptiv: Der Pass meldet
   den größten u32-Wert, daraus schätzt `next_interval`, wie viele Runden bis
   zu einem Viertel von `u32::MAX` noch Platz ist (höchstens 64).
-- Das f32-Histogramm wird am Ende in den RAM kopiert; Dichteschätzung und Tone
-  Mapping sind dieselben wie beim CPU-Renderer.
+- Dichteschätzung und Tone Mapping laufen in `post.wgsl` mit denselben
+  Filterkernen wie auf der CPU (aus `flame_core::filter`). Für das Verteilen
+  der Dichteschätzung ohne f32-Atomics wird das Histogramm in Kacheln von
+  mindestens 2 × Kernradius geteilt und schachbrettartig in vier Durchgängen
+  bearbeitet; gleichzeitig laufende Kacheln schreiben nie in dieselben
+  Zellen, das Ergebnis ist bitgleich reproduzierbar. Als Ziel dienen die
+  u32-Puffer des Chaos Games, die nach dem letzten `flush` leer sind; so
+  bleibt es bei zwei Histogrammen im Grafikspeicher.
+- Zurückgelesen wird nur das fertige Bild (8 Byte pro Pixel, 16 Bit je
+  Kanal), in Stücken von 64 MB. Für Tests kann der Renderer auch das
+  f32-Histogramm liefern; aus demselben Histogramm weichen CPU und GPU um
+  höchstens eine 16-Bit-Stufe ab.
 - Die GPU wird gegen dieselben Referenzbilder getestet wie die CPU; in der CI
   unter Linux mit dem Software-Treiber lavapipe.
 

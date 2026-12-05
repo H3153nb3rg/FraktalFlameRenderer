@@ -51,12 +51,12 @@ bei 360 dpi sind die lange Seite von A2.
 
 `-q` (Iterationen pro Pixel) bestimmt das Rauschen: 100 für eine Vorschau,
 1000 und mehr für ein sauberes Bild. Der CPU-Renderer ist die Referenz zum
-Lernen und Vergleichen. Mit `--gpu` rechnet die Grafikkarte das Chaos Game
-(wgpu: Vulkan, DirectX 12 oder Metal); Dichteschätzung und Tone Mapping laufen
-vorerst weiter auf der CPU. Große Histogramme teilt der GPU-Renderer nach
-Bildzeilen in bis zu vier Bänder (je höchstens so groß, wie der Treiber pro
-Puffer erlaubt, meist 2 GB). A2 bei 360 ppi mit 2×2 Oversampling braucht so
-zwei Bänder und rund 6,4 GB Grafikspeicher.
+Lernen und Vergleichen. Mit `--gpu` rechnet die Grafikkarte alles
+(wgpu: Vulkan, DirectX 12 oder Metal): Chaos Game, Dichteschätzung und Tone
+Mapping. Große Histogramme teilt der GPU-Renderer nach Bildzeilen in bis zu
+vier Bänder (je höchstens so groß, wie der Treiber pro Puffer erlaubt, meist
+2 GB). A2 bei 360 ppi mit 2×2 Oversampling braucht so zwei Bänder und rund
+6,4 GB Grafikspeicher.
 
 Die Dichteschätzung (wie in flam3) glättet dünn besetzte Bereiche, sodass
 schon wenige Iterationen ein ruhiges Bild ergeben. Radius und Filter stehen
