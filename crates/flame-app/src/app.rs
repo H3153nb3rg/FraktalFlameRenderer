@@ -15,6 +15,7 @@ use crate::export::{self, Status};
 use crate::history::History;
 use crate::panels;
 use crate::preview::{Frame, Job, Preview, QUALITY_STEPS};
+use crate::variants::Variants;
 use crate::view;
 
 /// Die Vorschau rendert höchstens so breit (in Pixeln); größere Fenster
@@ -38,6 +39,7 @@ pub struct App {
     message: Option<String>,
     history: History,
     export: ExportDialog,
+    variants: Variants,
 }
 
 /// Einstellungen und Zustand des Fensters „Bild rendern“.
@@ -77,6 +79,7 @@ impl App {
         // Der Worker soll nach jedem Bild ein Neuzeichnen auslösen. Dafür
         // bekommt er eine eigene Kopie des Kontexts (`clone` ist hier billig,
         // intern ist es nur ein Zeiger).
+        let variants = Variants::new(ctx);
         let ctx = ctx.clone();
         let preview = Preview::start(move || ctx.request_repaint());
 
@@ -87,6 +90,7 @@ impl App {
         let mut app = Self {
             history: History::new(&start),
             export: ExportDialog::default(),
+            variants,
             scene: start,
             path: None,
             preview,
@@ -156,6 +160,10 @@ impl App {
                 }
             });
             ui.menu_button("Bearbeiten", |ui| {
+                if ui.button("Varianten …").clicked() {
+                    self.variants.open = true;
+                }
+                ui.separator();
                 let undo =
                     egui::Button::new("Rückgängig").shortcut_text(ui.ctx().format_shortcut(&UNDO));
                 if ui
@@ -439,6 +447,12 @@ impl eframe::App for App {
             });
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
         self.export_window(&ctx);
+        if let Some(chosen) = self.variants.show(&ctx, &self.scene) {
+            // Wie jede andere Änderung: Der Verlauf schreibt sie fest, und
+            // Strg+Z holt die vorige Szene zurück.
+            self.scene = chosen;
+            self.message = None;
+        }
 
         // Nach allen Änderungen dieses Bildes: Verlauf nachführen.
         let (busy, now) = ctx.input(|i| (i.pointer.any_down(), i.time));
@@ -453,7 +467,7 @@ impl eframe::App for App {
 
 /// Lädt eine Szene: JSON im eigenen Format oder die erste Flame einer
 /// flam3-Datei.
-fn load(path: &Path) -> Result<Scene, String> {
+pub fn load(path: &Path) -> Result<Scene, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let is_json = path
         .extension()
@@ -475,7 +489,7 @@ fn load(path: &Path) -> Result<Scene, String> {
 }
 
 /// Unser Bild (f32, 0 bis 1) als 8-Bit-Farbbild für egui.
-fn to_color_image(image: &Image) -> ColorImage {
+pub fn to_color_image(image: &Image) -> ColorImage {
     let bytes: Vec<u8> = image
         .pixels
         .iter()

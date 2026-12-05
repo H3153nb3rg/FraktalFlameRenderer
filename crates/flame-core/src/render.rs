@@ -197,6 +197,44 @@ pub fn render_with_progress(
     }
 }
 
+/// Punkte des Attraktors in Weltkoordinaten (nach dem Final Transform),
+/// ohne Kamera und Histogramm. Dient z. B. dazu, die Kamera auf ein neu
+/// erzeugtes Fraktal auszurichten ([`crate::genome`]).
+pub fn sample_points(scene: &Scene, count: usize, seed: u64) -> Vec<Point> {
+    // Die Kamera ist hier egal, `Plan` braucht aber eine Geometrie.
+    let geometry = Geometry::new(
+        scene,
+        &RenderSettings {
+            width: 1,
+            height: 1,
+            ..RenderSettings::default()
+        },
+    );
+    let plan = Plan::new(scene, &geometry);
+    let mut rng = Rng::new(seed);
+    let mut state = plan.fresh_state(&mut rng);
+    let mut points = Vec::with_capacity(count);
+    // Höchstens 4 × so viele Schritte, damit eine Szene, deren Punkte
+    // ständig entlaufen, nicht ewig rechnet.
+    for _ in 0..count * 4 {
+        if points.len() == count {
+            break;
+        }
+        let i = plan.selector.pick(state.last, &mut rng);
+        state.p = plan.transform(i).apply(state.p);
+        state.last = Some(i);
+        if !state.p.is_finite() || state.p.norm_sqr() > ESCAPE_RADIUS_SQR {
+            state = plan.fresh_state(&mut rng);
+            continue;
+        }
+        let p = plan.final_transform.map_or(state.p, |f| f.apply(state.p));
+        if p.is_finite() {
+            points.push(p);
+        }
+    }
+    points
+}
+
 /// Ergebnis von [`render_part`].
 pub struct Part {
     pub histogram: Histogram,
