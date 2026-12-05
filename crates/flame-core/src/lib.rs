@@ -5,6 +5,7 @@
 //! GPU- und UI-Abhängigkeiten, damit es überall gebaut und getestet werden kann.
 
 pub mod affine;
+pub mod import;
 pub mod point;
 pub mod scene;
 pub mod variation;

@@ -37,6 +37,21 @@ impl Variation {
         }
     }
 
+    /// Alle Variationen, die dieser Renderer bereits kann.
+    pub const ALL: [Self; 6] = [
+        Self::Linear,
+        Self::Sinusoidal,
+        Self::Spherical,
+        Self::Swirl,
+        Self::Horseshoe,
+        Self::Polar,
+    ];
+
+    /// Sucht eine unterstützte Variation über ihren flam3-Namen.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.name() == name)
+    }
+
     pub fn apply(self, p: Point) -> Point {
         let (x, y) = (p.x, p.y);
         match self {
@@ -111,5 +126,13 @@ mod tests {
         let json = serde_json::to_string(&Variation::Spherical).unwrap();
         assert_eq!(json, "\"spherical\"");
         assert_eq!(Variation::Spherical.name(), "spherical");
+    }
+
+    #[test]
+    fn from_name_round_trip() {
+        for v in Variation::ALL {
+            assert_eq!(Variation::from_name(v.name()), Some(v));
+        }
+        assert_eq!(Variation::from_name("julian"), None);
     }
 }
