@@ -26,6 +26,7 @@ use rayon::prelude::*;
 use crate::Scene;
 use crate::density::{self, LogScale};
 use crate::filter::{DensityKernels, SpatialFilter};
+use crate::progress::{Counter, Progress, Stage};
 use crate::render::{Geometry, Histogram, RenderSettings};
 
 /// Fertiges Bild mit linearen Werten von 0 bis 1, Zeile für Zeile.
@@ -39,6 +40,17 @@ pub struct Image {
 /// Wendet Dichteschätzung, Filter und Tone Mapping der Szene auf ein
 /// Histogramm an.
 pub fn tone_map(hist: &Histogram, scene: &Scene, settings: &RenderSettings) -> Image {
+    tone_map_with_progress(hist, scene, settings, &())
+}
+
+/// Wie [`tone_map`], meldet aber den Fortschritt: erst die Zeilen des
+/// Histogramms (Dichteschätzung), dann die Zeilen des Bildes (Filter).
+pub fn tone_map_with_progress(
+    hist: &Histogram,
+    scene: &Scene,
+    settings: &RenderSettings,
+    progress: &dyn Progress,
+) -> Image {
     let geo = Geometry::new(scene, settings);
     assert_eq!((hist.width, hist.height), geo.histogram_size());
     let os = geo.oversample;
@@ -48,7 +60,8 @@ pub fn tone_map(hist: &Histogram, scene: &Scene, settings: &RenderSettings) -> I
     // Schritt 1: log-skalieren und Dichteschätzung.
     let scale = log_scale(scene, settings);
     let kernels = DensityKernels::new(&scene.filter, os);
-    let accum = density::estimate(hist, kernels.as_ref(), os, scale);
+    let counter = Counter::new(progress, Stage::ToneMapping, (hist.height + height) as u64);
+    let accum = density::estimate(hist, kernels.as_ref(), os, scale, &counter);
 
     // Schritt 2: Rekonstruktionsfilter.
     let filter = SpatialFilter::new(scene.filter.spatial_radius, os);
@@ -77,6 +90,7 @@ pub fn tone_map(hist: &Histogram, scene: &Scene, settings: &RenderSettings) -> I
                 }
                 *pixel = finish_pixel(acc, g, tm.gamma_threshold, tm.vibrancy, tm.background);
             }
+            counter.add(1);
         });
 
     Image {

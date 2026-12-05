@@ -60,6 +60,26 @@ Kurzfassung des Konzepts vom 4.12.2026.
 - Die GPU wird gegen dieselben Referenzbilder getestet wie die CPU; in der CI
   unter Linux mit dem Software-Treiber lavapipe.
 
+## Fortschritt
+
+CPU- und GPU-Renderer melden ihren Stand über das Trait
+`flame_core::progress::Progress` (Abschnitt, erledigt, gesamt). Die CLI zeigt
+daraus einen Balken, später nutzt der Editor dieselbe Schnittstelle. Die CPU
+meldet je 2²⁰ Iterationen und Worker; die GPU meldet erst, wenn ein Auftrag
+wirklich fertig ist, wartet dafür aber immer nur auf den vorletzten, damit
+die Karte nie leerläuft.
+
+## Editor (Phase 3, `flame-app`)
+
+- eframe/egui mit OpenGL (`glow`) für die Oberfläche. Der Renderer hat seine
+  eigene wgpu-Instanz (nur Vulkan/DX12/Metal); das Vorschaubild wird als
+  Textur übergeben. egui 0.38 baut auf wgpu 30 auf, der Renderer auf wgpu 31.
+  Mit `glow` muss nicht zweimal wgpu kompiliert werden. Eine gemeinsame
+  Instanz lohnt sich, sobald beide dieselbe Version benutzen.
+- Die Vorschau rendert in einem eigenen Thread, verbunden über zwei Kanäle
+  (Aufträge hin, Bilder zurück). Jede Stufe prüft vorher, ob ein neuerer
+  Auftrag wartet, und verwirft dann den alten.
+
 ## Speicherbedarf (Histogramm, 16 Byte pro Pixel)
 
 | Stufe | Pixel | Histogramm |

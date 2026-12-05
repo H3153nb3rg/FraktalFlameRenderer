@@ -9,6 +9,8 @@
 //! (`.flame`/`.flam3`). Die Argumente beschreibt `clap` über die Structs unten:
 //! Jedes Feld wird zu einer Option, der Doc-Kommentar zum Hilfetext.
 
+mod bar;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -17,8 +19,8 @@ use clap::{Args, Parser, Subcommand};
 use flame_core::Scene;
 use flame_core::export::{Format, save_image};
 use flame_core::import::flam3::{self, ImportReport};
-use flame_core::render::{RenderSettings, render};
-use flame_core::tonemap::tone_map;
+use flame_core::render::{RenderSettings, render_with_progress};
+use flame_core::tonemap::tone_map_with_progress;
 
 #[derive(Parser)]
 #[command(version, about = "Fractal-Flame-Renderer (CPU-Referenz)")]
@@ -215,11 +217,12 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
         settings.total_iterations() as f64 / 1e6
     );
 
+    let bar = bar::Bar::new();
     let image = if args.gpu {
         let gpu = flame_gpu::GpuRenderer::new().map_err(|e| e.to_string())?;
         println!("  Grafikkarte: {}", gpu.adapter_name);
         let out = gpu
-            .render_image(scene, &settings)
+            .render_image(scene, &settings, &bar)
             .map_err(|e| e.to_string())?;
         println!(
             "  Chaos Game (GPU): {:.2} s, {} Übertragung(en)",
@@ -232,7 +235,7 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
         out.image
     } else {
         let start = Instant::now();
-        let out = render(scene, &settings);
+        let out = render_with_progress(scene, &settings, &bar);
         println!(
             "  Chaos Game: {:.2} s mit {} Thread(s), {} Neustarts",
             start.elapsed().as_secs_f64(),
@@ -240,7 +243,7 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
             out.restarts
         );
         let start = Instant::now();
-        let image = tone_map(&out.histogram, scene, &settings);
+        let image = tone_map_with_progress(&out.histogram, scene, &settings, &bar);
         println!(
             "  Dichteschätzung und Tone Mapping: {:.2} s",
             start.elapsed().as_secs_f64()

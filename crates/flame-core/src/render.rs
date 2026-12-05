@@ -18,6 +18,7 @@
 use rayon::prelude::*;
 
 use crate::filter::{DensityKernels, SpatialFilter};
+use crate::progress::{Counter, Progress, Stage};
 use crate::rng::Rng;
 use crate::scene::symmetry_transforms;
 use crate::{Point, Scene, Transform};
@@ -28,6 +29,9 @@ const FUSE: u32 = 20;
 
 /// In so viele Pakete mit eigenem Seed wird ein Render-Lauf geteilt.
 const CHUNKS: u64 = 64;
+
+/// Nach so vielen Iterationen meldet ein Worker seinen Fortschritt.
+const PROGRESS_BLOCK: u64 = 1 << 20;
 
 /// Punkte, die so weit draußen liegen, gelten als „entlaufen“ und werden neu
 /// gestartet. Verhindert, dass NaN oder Unendlich die Kette vergiften.
@@ -167,6 +171,18 @@ pub struct RenderOutput {
 /// Rendert das Histogramm einer Szene. Die Szene sollte vorher mit
 /// [`Scene::validate`] geprüft sein.
 pub fn render(scene: &Scene, settings: &RenderSettings) -> RenderOutput {
+    render_with_progress(scene, settings, &())
+}
+
+/// Wie [`render`], meldet aber laufend den Fortschritt.
+///
+/// `&dyn Progress` ist ein Verweis auf „irgendetwas, das Progress kann“.
+/// Welcher Typ genau, entscheidet sich erst zur Laufzeit (`dyn` = dynamisch).
+pub fn render_with_progress(
+    scene: &Scene,
+    settings: &RenderSettings,
+    progress: &dyn Progress,
+) -> RenderOutput {
     let geometry = Geometry::new(scene, settings);
     let (hw, hh) = geometry.histogram_size();
     let workers = worker_count(settings, hw, hh);
@@ -181,6 +197,7 @@ pub fn render(scene: &Scene, settings: &RenderSettings) -> RenderOutput {
     let remainder = total % chunks;
 
     let plan = Plan::new(scene, &geometry);
+    let counter = Counter::new(progress, Stage::ChaosGame, total);
 
     // `into_par_iter` verteilt die Worker-Nummern auf die Threads von rayon.
     // Worker w rechnet die Pakete w, w + workers, w + 2·workers, … in sein
@@ -194,7 +211,7 @@ pub fn render(scene: &Scene, settings: &RenderSettings) -> RenderOutput {
             for chunk in (w as u64..chunks).step_by(workers) {
                 let n = per_chunk + u64::from(chunk < remainder);
                 let seed = settings.seed ^ (chunk + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                restarts += plan.run(n, seed, &mut hist);
+                restarts += plan.run(n, seed, &mut hist, &counter);
             }
             (hist, restarts)
         })
@@ -255,13 +272,35 @@ impl<'a> Plan<'a> {
 
     /// Ein Paket: `iterations` Schritte des Chaos Game in das Histogramm des
     /// Workers. Gibt die Zahl der Neustarts zurück.
-    fn run(&self, iterations: u64, seed: u64, hist: &mut Histogram) -> u64 {
+    fn run(&self, iterations: u64, seed: u64, hist: &mut Histogram, counter: &Counter) -> u64 {
         let mut rng = Rng::new(seed);
         let mut restarts = 0;
 
         let mut state = self.fresh_state(&mut rng);
+        // In Blöcken rechnen und nach jedem Block den Fortschritt melden.
+        // Eine Meldung pro Iteration wäre viel zu teuer.
+        let mut left = iterations;
+        while left > 0 {
+            let block = left.min(PROGRESS_BLOCK);
+            left -= block;
+            restarts += self.run_block(block, &mut state, &mut rng, hist);
+            counter.add(block);
+        }
+        restarts
+    }
+
+    /// `iterations` Schritte ab `state`; `&mut` erlaubt, den Zustand für den
+    /// nächsten Block fortzuschreiben.
+    fn run_block(
+        &self,
+        iterations: u64,
+        state: &mut ChainState,
+        rng: &mut Rng,
+        hist: &mut Histogram,
+    ) -> u64 {
+        let mut restarts = 0;
         for _ in 0..iterations {
-            let i = self.selector.pick(state.last, &mut rng);
+            let i = self.selector.pick(state.last, rng);
             let t = self.transform(i);
             state.p = t.apply(state.p);
             state.color = mix(state.color, t.color, t.color_speed);
@@ -269,7 +308,7 @@ impl<'a> Plan<'a> {
 
             if !state.p.is_finite() || state.p.norm_sqr() > ESCAPE_RADIUS_SQR {
                 restarts += 1;
-                state = self.fresh_state(&mut rng);
+                *state = self.fresh_state(rng);
                 continue;
             }
             if t.opacity <= 0.0 {
@@ -515,6 +554,27 @@ mod tests {
         let out = render(&sierpinski(), &small());
         assert_eq!(out.restarts, 0);
         assert_eq!(out.histogram.total_hits() as u64, out.iterations);
+    }
+
+    #[test]
+    fn progress_counts_every_iteration() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // Mehr als ein PROGRESS_BLOCK pro Paket, damit auch Zwischenstände kommen.
+        let settings = RenderSettings {
+            quality: 20_000.0,
+            ..small()
+        };
+        let calls = AtomicU64::new(0);
+        let last = AtomicU64::new(0);
+        let progress = |stage: Stage, done: u64, total: u64| {
+            assert_eq!(stage, Stage::ChaosGame);
+            assert_eq!(total, settings.total_iterations());
+            calls.fetch_add(1, Ordering::Relaxed);
+            last.fetch_max(done, Ordering::Relaxed);
+        };
+        render_with_progress(&sierpinski(), &settings, &progress);
+        assert_eq!(last.into_inner(), settings.total_iterations());
+        assert!(calls.into_inner() > CHUNKS);
     }
 
     #[test]

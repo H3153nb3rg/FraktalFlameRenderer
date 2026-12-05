@@ -34,6 +34,7 @@ use std::fmt;
 use std::time::Instant;
 
 use flame_core::Scene;
+use flame_core::progress::{Progress, Stage};
 use flame_core::render::{Geometry, Histogram, RenderOutput, RenderSettings};
 use flame_core::tonemap::Image;
 use wgpu::util::DeviceExt;
@@ -133,7 +134,18 @@ impl GpuRenderer {
     /// weil es auch im Browser läuft; in einem Kommandozeilenprogramm wollen
     /// wir einfach warten.
     pub fn new() -> Result<Self, GpuError> {
-        let instance = wgpu::Instance::default();
+        // Nur die „primären“ Schnittstellen (Vulkan, DirectX 12, Metal), nicht
+        // OpenGL: Über OpenGL laufen Compute-Shader nur eingeschränkt, und es
+        // verträgt sich nicht mit einem Fenster, das selbst schon OpenGL
+        // benutzt (wie der Editor). `with_env` lässt die Umgebungsvariable
+        // WGPU_BACKEND trotzdem eine andere Wahl treffen.
+        let instance = wgpu::Instance::new(
+            wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::PRIMARY,
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            }
+            .with_env(),
+        );
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
@@ -209,7 +221,7 @@ impl GpuRenderer {
         scene: &Scene,
         settings: &RenderSettings,
     ) -> Result<RenderOutput, GpuError> {
-        let run = self.chaos_game(scene, settings)?;
+        let run = self.chaos_game(scene, settings, &())?;
         let cells = self.read_histogram(&run.gpu, &run.bands)?;
         Ok(RenderOutput {
             histogram: Histogram {
@@ -230,10 +242,13 @@ impl GpuRenderer {
     /// Rendert das fertige Bild komplett auf der GPU: Chaos Game,
     /// Dichteschätzung und Tone Mapping. Gegenstück zu `render` plus
     /// [`flame_core::tonemap::tone_map`].
+    ///
+    /// `progress` bekommt laufend den Stand; `&()` heißt: keine Anzeige.
     pub fn render_image(
         &self,
         scene: &Scene,
         settings: &RenderSettings,
+        progress: &dyn Progress,
     ) -> Result<GpuImage, GpuError> {
         // Vorher prüfen, damit nicht erst nach dem Chaos Game ein Fehler kommt.
         let image_bytes = u64::from(settings.width) * u64::from(settings.height) * 8;
@@ -245,12 +260,12 @@ impl GpuRenderer {
         }
 
         let start = Instant::now();
-        let run = self.chaos_game(scene, settings)?;
+        let run = self.chaos_game(scene, settings, progress)?;
         let chaos_seconds = start.elapsed().as_secs_f64();
 
         let start = Instant::now();
         let data = PostData::new(scene, settings, &run.geometry, run.bands.rows);
-        let image = self.post_process(&run.gpu, &data, image_bytes)?;
+        let image = self.post_process(&run.gpu, &data, image_bytes, progress)?;
         Ok(GpuImage {
             image,
             iterations: run.iterations,
@@ -261,7 +276,12 @@ impl GpuRenderer {
     }
 
     /// Das Chaos Game. Das Ergebnis bleibt auf der Grafikkarte.
-    fn chaos_game(&self, scene: &Scene, settings: &RenderSettings) -> Result<ChaosRun, GpuError> {
+    fn chaos_game(
+        &self,
+        scene: &Scene,
+        settings: &RenderSettings,
+        progress: &dyn Progress,
+    ) -> Result<ChaosRun, GpuError> {
         let geometry = Geometry::new(scene, settings);
         let (hw, hh) = geometry.histogram_size();
         let bands =
@@ -296,6 +316,7 @@ impl GpuRenderer {
         let mut since_flush = 0;
         let mut flushes = 0;
 
+        let mut tracker = Tracker::new(&self.device, progress, Stage::ChaosGame, total);
         for round in 0..rounds {
             let remaining = total - round * per_round;
             let (per_thread, extra) = if remaining >= per_round {
@@ -326,7 +347,9 @@ impl GpuRenderer {
                 pass.set_pipeline(&self.chaos);
                 pass.dispatch_workgroups(THREADS / CHAOS_GROUP, 1, 1);
             }
-            self.queue.submit([encoder.finish()]);
+            let index = self.queue.submit([encoder.finish()]);
+            let done = total.min((round + 1) * per_round);
+            tracker.submitted(index, done)?;
             since_flush += 1;
 
             if since_flush >= interval || round + 1 == rounds {
@@ -334,6 +357,8 @@ impl GpuRenderer {
                 interval = next_interval(max_value, since_flush);
                 since_flush = 0;
                 flushes += 1;
+                // `flush` hat auf die GPU gewartet, alles bisher ist fertig.
+                tracker.finished(done);
             }
         }
 
@@ -353,6 +378,7 @@ impl GpuRenderer {
         gpu: &GpuBuffers,
         data: &PostData,
         image_bytes: u64,
+        progress: &dyn Progress,
     ) -> Result<Image, GpuError> {
         use wgpu::BufferUsages as U;
 
@@ -395,8 +421,12 @@ impl GpuRenderer {
         // Parametern (Schachbrettfarbe, erste Kachelzeile). Jeder wird
         // einzeln abgeschickt, weil `write_buffer` erst beim nächsten
         // `submit` wirkt.
-        for d in data.dispatches() {
-            let p = data.density_params(&d);
+        let dispatches = data.dispatches();
+        // Jeder Dispatch der Dichteschätzung ist ein Schritt, Tone Mapping der letzte.
+        let steps = dispatches.len() as u64 + 1;
+        let mut tracker = Tracker::new(&self.device, progress, Stage::ToneMapping, steps);
+        for (i, d) in dispatches.iter().enumerate() {
+            let p = data.density_params(d);
             self.queue.write_buffer(&params, 0, bytemuck::bytes_of(&p));
             let mut encoder = self.device.create_command_encoder(&Default::default());
             {
@@ -409,7 +439,8 @@ impl GpuRenderer {
                     1,
                 );
             }
-            self.queue.submit([encoder.finish()]);
+            let index = self.queue.submit([encoder.finish()]);
+            tracker.submitted(index, i as u64 + 1)?;
         }
 
         // Tone Mapping: ein Thread je Bildpixel.
@@ -425,7 +456,9 @@ impl GpuRenderer {
                 1,
             );
         }
-        self.queue.submit([encoder.finish()]);
+        let index = self.queue.submit([encoder.finish()]);
+        tracker.submitted(index, steps)?;
+        tracker.wait()?;
 
         // Je Pixel zwei u32 mit vier 16-Bit-Werten (R, G, B, unbenutzt).
         let mut pixels = Vec::with_capacity(width as usize * height as usize);
@@ -644,6 +677,79 @@ impl GpuRenderer {
             .map_err(|e| GpuError::Readback(e.to_string()))?;
         staging
             .get_mapped_range(..)
+            .map_err(|e| GpuError::Readback(e.to_string()))
+    }
+}
+
+/// Meldet den Fortschritt der GPU erst, wenn die Arbeit wirklich fertig ist.
+///
+/// `queue.submit` kehrt sofort zurück, die GPU rechnet im Hintergrund. Würde
+/// man gleich nach dem Abschicken melden, liefe die Anzeige der GPU davon.
+/// Deshalb wartet der Tracker nach jedem Abschicken auf den *vorherigen*
+/// Auftrag. So hat die GPU immer einen Auftrag in der Warteschlange und
+/// läuft nie leer, und die Anzeige hinkt höchstens einen Auftrag hinterher.
+///
+/// `'a` ist eine Lebensdauer: Der Tracker leiht sich `device` und `progress`
+/// und darf deshalb nicht länger leben als diese.
+struct Tracker<'a> {
+    device: &'a wgpu::Device,
+    progress: &'a dyn Progress,
+    stage: Stage,
+    total: u64,
+    /// Zuletzt abgeschickter Auftrag und der Stand, wenn er fertig ist.
+    pending: Option<(Option<wgpu::SubmissionIndex>, u64)>,
+}
+
+impl<'a> Tracker<'a> {
+    fn new(device: &'a wgpu::Device, progress: &'a dyn Progress, stage: Stage, total: u64) -> Self {
+        progress.report(stage, 0, total);
+        Self {
+            device,
+            progress,
+            stage,
+            total,
+            pending: None,
+        }
+    }
+
+    /// Ein Auftrag ist abgeschickt; ist er fertig, ist `done` erreicht.
+    /// `submit` liefert die Nummer des Auftrags als `Option`; ohne Nummer
+    /// wird einfach auf alles gewartet.
+    fn submitted(
+        &mut self,
+        index: Option<wgpu::SubmissionIndex>,
+        done: u64,
+    ) -> Result<(), GpuError> {
+        // `replace` legt den neuen Auftrag ab und gibt den alten heraus.
+        if let Some((previous, done)) = self.pending.replace((index, done)) {
+            self.wait_for(previous)?;
+            self.progress.report(self.stage, done, self.total);
+        }
+        Ok(())
+    }
+
+    /// Alles bis `done` ist bekanntermaßen fertig (die GPU hat gewartet).
+    fn finished(&mut self, done: u64) {
+        self.pending = None;
+        self.progress.report(self.stage, done, self.total);
+    }
+
+    /// Wartet auf den letzten Auftrag.
+    fn wait(&mut self) -> Result<(), GpuError> {
+        if let Some((index, done)) = self.pending.take() {
+            self.wait_for(index)?;
+            self.progress.report(self.stage, done, self.total);
+        }
+        Ok(())
+    }
+
+    fn wait_for(&self, index: Option<wgpu::SubmissionIndex>) -> Result<(), GpuError> {
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: index,
+                timeout: None,
+            })
+            .map(|_| ())
             .map_err(|e| GpuError::Readback(e.to_string()))
     }
 }
