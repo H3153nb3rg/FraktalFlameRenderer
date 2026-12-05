@@ -136,6 +136,12 @@ pub struct Scene {
     pub tone_map: ToneMap,
     #[serde(default)]
     pub filter: Filter,
+    /// Vorgesehene Bildgröße in Pixeln (Breite, Höhe). Bestimmt vor allem das
+    /// Seitenverhältnis: Der Editor zeigt die Vorschau in diesem Format, die
+    /// CLI nimmt es, wenn keine Höhe angegeben ist. Fehlt sie, ist das Bild
+    /// quadratisch. Ein optionales Feld, alte Dateien bleiben gültig.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

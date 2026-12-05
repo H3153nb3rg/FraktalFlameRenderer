@@ -50,8 +50,8 @@ struct RenderArgs {
     /// Breite in Pixeln.
     #[arg(long, default_value_t = 1200)]
     width: u32,
-    /// Höhe in Pixeln. Ohne Angabe: Seitenverhältnis aus der flam3-Datei,
-    /// bei JSON quadratisch.
+    /// Höhe in Pixeln. Ohne Angabe: Seitenverhältnis aus der Szene (`size`),
+    /// sonst quadratisch.
     #[arg(long)]
     height: Option<u32>,
     /// Iterationen pro Pixel. Mehr heißt weniger Rauschen und längere Laufzeit.
@@ -103,8 +103,6 @@ fn main() -> ExitCode {
 /// Eine geladene Szene plus das, was nur flam3-Dateien mitbringen.
 struct Loaded {
     scene: Scene,
-    /// Bildgröße aus der flam3-Datei, falls vorhanden.
-    size: Option<(u32, u32)>,
     report: Option<ImportReport>,
 }
 
@@ -121,7 +119,6 @@ fn load(path: &Path) -> Result<Vec<Loaded>, String> {
             .into_iter()
             .map(|f| Loaded {
                 scene: f.scene,
-                size: Some(f.size),
                 report: Some(f.report),
             })
             .collect()
@@ -130,7 +127,6 @@ fn load(path: &Path) -> Result<Vec<Loaded>, String> {
             .map_err(|e| format!("{}: ungültiges JSON: {e}", path.display()))?;
         vec![Loaded {
             scene,
-            size: None,
             report: None,
         }]
     };
@@ -147,7 +143,7 @@ fn info(path: &Path) -> Result<(), String> {
     for (i, l) in load(path)?.iter().enumerate() {
         println!("[{i}]");
         print_scene(&l.scene);
-        if let Some((w, h)) = l.size {
+        if let Some([w, h]) = l.scene.size {
             println!("Bildgröße in der Datei: {w} × {h}");
         }
         if let Some(report) = &l.report {
@@ -190,8 +186,8 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
         print_report(report);
     }
 
-    let height = args.height.unwrap_or_else(|| match loaded.size {
-        Some((w, h)) => (f64::from(args.width) * f64::from(h) / f64::from(w)).round() as u32,
+    let height = args.height.unwrap_or_else(|| match loaded.scene.size {
+        Some([w, h]) => (f64::from(args.width) * f64::from(h) / f64::from(w)).round() as u32,
         None => args.width,
     });
     if args.width == 0 || height == 0 || args.oversample == 0 {

@@ -1,12 +1,18 @@
 //! Das Hauptfenster: Menü, Regler links, Vorschau in der Mitte, Statuszeile.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use eframe::egui::{
+    self, ColorImage, Key, KeyboardShortcut, Modifiers, TextureHandle, TextureOptions,
+};
 use flame_core::Scene;
 use flame_core::import::flam3;
+use flame_core::render::RenderSettings;
 use flame_core::tonemap::Image;
 
+use crate::export::{self, Status};
+use crate::history::History;
 use crate::panels;
 use crate::preview::{Frame, Job, Preview, QUALITY_STEPS};
 use crate::view;
@@ -30,7 +36,41 @@ pub struct App {
     /// Infos zum angezeigten Bild für die Statuszeile.
     shown: Option<(f64, f64, bool)>,
     message: Option<String>,
+    history: History,
+    export: ExportDialog,
 }
+
+/// Einstellungen und Zustand des Fensters „Bild rendern“.
+struct ExportDialog {
+    open: bool,
+    width: u32,
+    ppi: f64,
+    quality: f64,
+    oversample: u32,
+    /// Läuft gerade ein Render, steht hier sein Status.
+    running: Option<Arc<Status>>,
+    /// Ergebnis des letzten Renders.
+    result: Option<Result<String, String>>,
+}
+
+impl Default for ExportDialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            width: 2000,
+            ppi: 360.0,
+            quality: 1000.0,
+            oversample: 2,
+            running: None,
+            result: None,
+        }
+    }
+}
+
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+const REDO_SHIFT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 
 impl App {
     pub fn new(ctx: &egui::Context, path: Option<PathBuf>) -> Self {
@@ -45,6 +85,8 @@ impl App {
             .remove(0)
             .scene;
         let mut app = Self {
+            history: History::new(&start),
+            export: ExportDialog::default(),
             scene: start,
             path: None,
             preview,
@@ -63,6 +105,7 @@ impl App {
     fn open(&mut self, path: &Path) {
         match load(path) {
             Ok(scene) => {
+                self.history.reset(&scene);
                 self.scene = scene;
                 self.path = Some(path.to_path_buf());
                 self.message = None;
@@ -104,8 +147,146 @@ impl App {
                 {
                     self.save(&path);
                 }
+                ui.separator();
+                if ui.button("Bild rendern …").clicked() {
+                    self.export.open = true;
+                    if let Some([w, _]) = self.scene.size {
+                        self.export.width = w;
+                    }
+                }
+            });
+            ui.menu_button("Bearbeiten", |ui| {
+                let undo =
+                    egui::Button::new("Rückgängig").shortcut_text(ui.ctx().format_shortcut(&UNDO));
+                if ui
+                    .add_enabled(self.history.can_undo(&self.scene), undo)
+                    .clicked()
+                {
+                    self.history.undo(&mut self.scene);
+                }
+                let redo =
+                    egui::Button::new("Wiederholen").shortcut_text(ui.ctx().format_shortcut(&REDO));
+                if ui.add_enabled(self.history.can_redo(), redo).clicked() {
+                    self.history.redo(&mut self.scene);
+                }
             });
         });
+    }
+
+    /// Tastenkürzel. `consume_shortcut` „verbraucht“ die Taste, damit sie
+    /// nicht noch woanders wirkt. Strg+Umschalt+Z zuerst prüfen, sonst
+    /// fängt Strg+Z es ab.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let (redo, undo) = ctx.input_mut(|i| {
+            let redo = i.consume_shortcut(&REDO_SHIFT) || i.consume_shortcut(&REDO);
+            (redo, i.consume_shortcut(&UNDO))
+        });
+        if redo {
+            self.history.redo(&mut self.scene);
+        } else if undo {
+            self.history.undo(&mut self.scene);
+        }
+    }
+
+    /// Seitenverhältnis Höhe / Breite aus der Szene (quadratisch ohne Angabe).
+    fn aspect(&self) -> f32 {
+        match self.scene.size {
+            Some([w, h]) if w > 0 => h as f32 / w as f32,
+            _ => 1.0,
+        }
+    }
+
+    /// Das Fenster „Bild rendern“.
+    fn export_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.export.open;
+        let aspect = f64::from(self.aspect());
+        egui::Window::new("Bild rendern")
+            .open(&mut open)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let d = &mut self.export;
+                let busy = d.running.is_some();
+                let height = (f64::from(d.width) * aspect).round() as u32;
+                ui.add_enabled_ui(!busy, |ui| {
+                    egui::Grid::new("export").num_columns(2).show(ui, |ui| {
+                        ui.label("Breite px");
+                        ui.add(egui::DragValue::new(&mut d.width).range(16..=100_000));
+                        ui.end_row();
+                        ui.label("Höhe px");
+                        ui.label(format!("{height} (aus dem Format)"));
+                        ui.end_row();
+                        ui.label("ppi");
+                        ui.add(egui::DragValue::new(&mut d.ppi).range(72.0..=1440.0));
+                        ui.end_row();
+                        ui.label("Druckgröße");
+                        let mm = |px: u32| f64::from(px) / d.ppi * 25.4;
+                        ui.label(format!("{:.0} × {:.0} mm", mm(d.width), mm(height)));
+                        ui.end_row();
+                        ui.label("Iterationen/Pixel");
+                        ui.add(
+                            egui::DragValue::new(&mut d.quality)
+                                .range(10.0..=1_000_000.0)
+                                .speed(10.0),
+                        );
+                        ui.end_row();
+                        ui.label("Oversampling");
+                        ui.add(egui::Slider::new(&mut d.oversample, 1..=4));
+                        ui.end_row();
+                    });
+                });
+                let settings = RenderSettings {
+                    width: d.width,
+                    height,
+                    oversample: d.oversample,
+                    quality: d.quality,
+                    ..RenderSettings::default()
+                };
+                ui.small(format!(
+                    "{:.0} Mio. Iterationen, etwa {:.1} GB Grafikspeicher",
+                    settings.total_iterations() as f64 / 1e6,
+                    export::gpu_memory(&self.scene, &settings) as f64 / 1e9
+                ));
+
+                if let Some(status) = &d.running {
+                    let (stage, fraction) = status.progress();
+                    let text = stage.map_or("Startet …", |s| s.name());
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .text(text)
+                            .show_percentage(),
+                    );
+                    ui.small(format!("{:.0} s", status.seconds()));
+                    if let Some(result) = status.take_result() {
+                        d.result = Some(result);
+                        d.running = None;
+                    }
+                } else if ui.button("Rendern und speichern …").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("TIFF (16 Bit, Druck)", &["tif", "tiff"])
+                        .add_filter("PNG (16 Bit)", &["png"])
+                        .set_file_name(format!("{}.tif", self.scene.name))
+                        .save_file()
+                {
+                    d.result = None;
+                    d.running = Some(export::start(
+                        self.scene.clone(),
+                        settings,
+                        d.ppi,
+                        path,
+                        ui.ctx().clone(),
+                    ));
+                }
+                match &d.result {
+                    Some(Ok(msg)) => {
+                        ui.label(msg);
+                    }
+                    Some(Err(e)) => {
+                        ui.colored_label(egui::Color32::LIGHT_RED, e);
+                    }
+                    None => {}
+                }
+            });
+        self.export.open = open;
     }
 
     /// Schickt einen neuen Auftrag, wenn sich Szene oder Größe geändert haben.
@@ -187,9 +368,14 @@ impl App {
 
     /// Das Vorschaubild mit Maussteuerung.
     fn canvas(&mut self, ui: &mut egui::Ui) {
-        let size = ui.available_size();
-        // Ganze Fläche für Maus-Eingaben reservieren.
-        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::drag());
+        // Die größte Fläche im Seitenverhältnis der Szene, mittig.
+        let space = ui.available_rect_before_wrap();
+        let aspect = self.aspect();
+        let width = space.width().min(space.height() / aspect);
+        let size = egui::vec2(width, width * aspect);
+        let rect = egui::Rect::from_center_size(space.center(), size);
+        // Diese Fläche für Maus-Eingaben reservieren.
+        let response = ui.allocate_rect(rect, egui::Sense::drag());
 
         // Render-Auflösung: physische Pixel, aber höchstens MAX_PREVIEW_WIDTH.
         let ppp = ui.ctx().pixels_per_point();
@@ -226,6 +412,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
+        self.shortcuts(&ctx);
 
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
@@ -244,6 +431,16 @@ impl eframe::App for App {
                 });
             });
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
+        self.export_window(&ctx);
+
+        // Nach allen Änderungen dieses Bildes: Verlauf nachführen.
+        let (busy, now) = ctx.input(|i| (i.pointer.any_down(), i.time));
+        self.history.update(&self.scene, busy, now);
+        if self.history.is_pending() {
+            // Ohne Eingaben zeichnet egui nicht neu; damit die Änderung nach
+            // der Ruhezeit trotzdem festgeschrieben wird, kurz darauf erneut.
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
     }
 }
 

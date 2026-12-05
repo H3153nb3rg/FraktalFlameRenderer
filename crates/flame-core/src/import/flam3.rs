@@ -241,6 +241,7 @@ fn parse_flame(node: Node) -> Result<ImportedFlame, ImportError> {
         &mut report,
     );
     scene.filter = filter;
+    scene.size = Some([size.0, size.1]);
     scene
         .validate()
         .map_err(|error| ImportError::InvalidScene {
@@ -489,8 +490,9 @@ fn to_scene(
         symmetry,
         palette,
         tone_map,
-        // Wird vom Aufrufer gesetzt, siehe `parse_flame`.
+        // Werden vom Aufrufer gesetzt, siehe `parse_flame`.
         filter: Filter::default(),
+        size: None,
     }
 }
 
@@ -702,6 +704,7 @@ mod tests {
         let f = &flames[0];
         assert!(f.report.is_lossless(), "{:?}", f.report);
         assert_eq!(f.scene.name, "sierpinski");
+        assert_eq!(f.scene.size, Some([800, 600]));
         assert_eq!(f.scene.transforms.len(), 3);
         assert_eq!(f.size, (800, 600));
         // 800 px / (200 px pro Einheit · 2^1) = 2 Einheiten

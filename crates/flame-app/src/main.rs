@@ -7,6 +7,8 @@
 //! Aufbau:
 //! - [`app`]: das Fenster, Menü, Vorschaubild und Maussteuerung,
 //! - [`panels`]: die Regler für die Szene,
+//! - [`history`]: Rückgängig und Wiederholen,
+//! - [`export`]: „Bild rendern …“ in voller Größe im Hintergrund,
 //! - [`preview`]: rendert im Hintergrund, grob zuerst, dann immer feiner,
 //! - [`view`]: Kamera verschieben und zoomen (reine Mathematik).
 //!
@@ -14,6 +16,8 @@
 //! sind unabhängig; das Vorschaubild wird als Textur übergeben.
 
 mod app;
+mod export;
+mod history;
 mod panels;
 mod preview;
 mod view;
