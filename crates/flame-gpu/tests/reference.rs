@@ -84,16 +84,48 @@ fn every_iteration_lands_in_the_histogram() {
         return;
     };
     let scene = load_scene(&workspace().join("examples/sierpinski.json"));
-    // Eine ungerade Zahl, damit auch die letzte, unvollständige Runde zählt.
+    // Krumme Zahlen, damit auch die letzte, unvollständige Runde zählt;
+    // 23 Mio. Iterationen sind drei Runden mit `flush` dazwischen.
     let settings = flame_core::render::RenderSettings {
         width: 101,
         height: 77,
         oversample: 1,
-        quality: 3.0,
+        quality: 3000.0,
         ..reference_settings()
     };
     let out = gpu.render(&scene, &settings).unwrap();
     let hits: f64 = out.histogram.cells.iter().map(|c| f64::from(c[3])).sum();
     assert_eq!(out.iterations, settings.total_iterations());
     assert_eq!(hits as u64, out.iterations);
+}
+
+/// Aufgeteilt in Bänder muss exakt dasselbe Histogramm herauskommen: Die
+/// Zufallszahlen hängen nur von Seed und Thread ab, und Ganzzahl-Atomics
+/// ergeben unabhängig von der Reihenfolge dieselbe Summe.
+#[test]
+fn bands_give_the_same_histogram() {
+    let Ok(mut gpu) = GpuRenderer::new() else {
+        eprintln!("Übersprungen: keine Grafikkarte");
+        return;
+    };
+    let scene = load_scene(&workspace().join("examples/spiral.flame"));
+    let settings = reference_settings();
+    let whole = gpu.render(&scene, &settings).unwrap();
+
+    // Bänder so klein machen, dass genau drei nötig sind.
+    let (w, h) = whole.geometry.histogram_size();
+    let band_bytes = (h.div_ceil(3) * w * 16) as u64;
+    gpu.set_max_band_bytes(band_bytes);
+    assert_eq!(
+        flame_gpu::bands::Bands::plan(w, h, band_bytes)
+            .unwrap()
+            .count,
+        3
+    );
+    let split = gpu.render(&scene, &settings).unwrap();
+
+    assert!(
+        whole.histogram == split.histogram,
+        "Bänder verändern das Bild"
+    );
 }
