@@ -61,7 +61,7 @@ fn gpu_matches_cpu_references() {
             for (suffix, img) in [("", &image), ("-diff", &difference(&image, &expected))] {
                 let path = out_dir.join(format!("{}{suffix}.png", case.name));
                 let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-                write_png16(img, file, None).unwrap();
+                write_png16(img, file, None, None).unwrap();
             }
             failures.push(format!("{}: {c:?}", case.name));
         }

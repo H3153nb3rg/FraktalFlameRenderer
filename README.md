@@ -47,7 +47,9 @@ cargo run --release -p flame-cli -- render --help
 
 Die Dateiendung bestimmt das Format: `.tif` (16 Bit, LZW, für den Druck)
 oder `.png`. `--dpi` schreibt die Druckauflösung in die Datei; 8419 Pixel
-bei 360 dpi sind die lange Seite von A2.
+bei 360 dpi sind die lange Seite von A2. Jedes Bild bekommt ein
+sRGB-Farbprofil (ICC) mit, damit Druckertreiber und Bildprogramme die Farben
+richtig umrechnen; `--no-icc` lässt es weg.
 
 `-q` (Iterationen pro Pixel) bestimmt das Rauschen: 100 für eine Vorschau,
 1000 und mehr für ein sauberes Bild. Der CPU-Renderer ist die Referenz zum
@@ -161,7 +163,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 1. Erste Schritte mit wgpu: Chaos Game als Compute-Shader
 2. Vollständiger GPU-Kern mit großem Histogramm, Dichteschätzung, Tonemapping
 3. Editor mit egui
-4. Druck: 360/720 ppi, 16-Bit-TIFF, Checkpoints (fertig); ICC-Profil folgt
+4. Druck: 360/720 ppi, 16-Bit-TIFF mit ICC-Profil, Checkpoints (fertig)
 5. Ausbau der Variationen (Portierung aus Fractorium und flam3)
 6. Animation und MP4-Export
 

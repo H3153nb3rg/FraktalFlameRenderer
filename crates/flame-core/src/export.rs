@@ -4,13 +4,18 @@
 //! Verläufen, gerade bei großen Drucken. TIFF ist das übliche Format für den
 //! Druck; es wird mit LZW verlustfrei komprimiert, das können alle gängigen
 //! Programme lesen. PNG ist praktisch zum schnellen Ansehen.
+//!
+//! Beide Formate können ein ICC-Farbprofil mitnehmen (siehe [`crate::icc`]),
+//! damit Druckprogramme wissen, welche Farben gemeint sind.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufWriter, Seek, Write};
 use std::path::Path;
 
+use tiff::encoder::TiffValue;
 use tiff::encoder::{Compression, Predictor, Rational, TiffEncoder, colortype};
-use tiff::tags::ResolutionUnit;
+use tiff::tags::{ResolutionUnit, Tag, Type};
 
 use crate::tonemap::Image;
 
@@ -96,14 +101,20 @@ impl Format {
 
 /// Speichert das Bild im Format, das die Dateiendung vorgibt. Mit `dpi` wird
 /// die Auflösung in die Datei geschrieben, damit Druckprogramme die richtige
-/// Größe vorschlagen.
-pub fn save_image(image: &Image, path: &Path, dpi: Option<f64>) -> Result<(), ExportError> {
+/// Größe vorschlagen; `icc` ist ein Farbprofil zum Einbetten (meist
+/// [`crate::icc::srgb_profile`]).
+pub fn save_image(
+    image: &Image,
+    path: &Path,
+    dpi: Option<f64>,
+    icc: Option<&[u8]>,
+) -> Result<(), ExportError> {
     // Erst das Format prüfen, damit bei einem Tippfehler keine leere Datei entsteht.
     let format = Format::from_path(path)?;
     let file = BufWriter::new(File::create(path)?);
     match format {
-        Format::Png => write_png16(image, file, dpi),
-        Format::Tiff => write_tiff16(image, file, dpi),
+        Format::Png => write_png16(image, file, dpi, icc),
+        Format::Tiff => write_tiff16(image, file, dpi, icc),
     }
 }
 
@@ -119,20 +130,28 @@ fn to_u16(image: &Image) -> Vec<u16> {
 
 /// Schreibt ein 16-Bit-RGB-PNG in einen beliebigen `Write`
 /// (eine Datei oder z. B. einen `Vec<u8>` in Tests).
-pub fn write_png16<W: Write>(image: &Image, out: W, dpi: Option<f64>) -> Result<(), ExportError> {
-    let mut encoder = png::Encoder::new(out, image.width, image.height);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Sixteen);
+pub fn write_png16<W: Write>(
+    image: &Image,
+    out: W,
+    dpi: Option<f64>,
+    icc: Option<&[u8]>,
+) -> Result<(), ExportError> {
+    // Für das Profil gibt es keine eigene Methode am Encoder; es steht in
+    // den `Info`-Daten des Bildes, die wir deshalb selbst füllen.
+    let mut info = png::Info::with_size(image.width, image.height);
+    info.color_type = png::ColorType::Rgb;
+    info.bit_depth = png::BitDepth::Sixteen;
+    info.icc_profile = icc.map(Cow::Borrowed);
     if let Some(dpi) = dpi {
         // PNG kennt nur Pixel pro Meter: 1 Zoll = 0,0254 m.
         let ppm = (dpi / 0.0254).round() as u32;
-        encoder.set_pixel_dims(Some(png::PixelDimensions {
+        info.pixel_dims = Some(png::PixelDimensions {
             xppu: ppm,
             yppu: ppm,
             unit: png::Unit::Meter,
-        }));
+        });
     }
-    let mut writer = encoder.write_header()?;
+    let mut writer = png::Encoder::with_info(out, info)?.write_header()?;
 
     // PNG speichert 16-Bit-Werte „big endian“: höherwertiges Byte zuerst.
     // `flat_map` macht aus jedem u16 zwei Bytes.
@@ -153,6 +172,7 @@ pub fn write_tiff16<W: Write + Seek>(
     image: &Image,
     out: W,
     dpi: Option<f64>,
+    icc: Option<&[u8]>,
 ) -> Result<(), ExportError> {
     let mut encoder = TiffEncoder::new(out)?
         .with_compression(Compression::Lzw)
@@ -166,8 +186,30 @@ pub fn write_tiff16<W: Write + Seek>(
         };
         tiff.resolution(ResolutionUnit::Inch, value);
     }
+    if let Some(icc) = icc {
+        tiff.encoder().write_tag(Tag::IccProfile, Undefined(icc))?;
+    }
     tiff.write_data(&to_u16(image))?;
     Ok(())
+}
+
+/// Bytes mit dem TIFF-Typ UNDEFINED. Das ICC-Tag verlangt diesen Typ; für
+/// `&[u8]` würde der tiff-Crate BYTE eintragen, was manche Programme
+/// ablehnen. Dafür implementieren wir das Trait `TiffValue` selbst: Es sagt
+/// dem Encoder, welchen Typ und welche Bytes ein Wert hat.
+struct Undefined<'a>(&'a [u8]);
+
+impl TiffValue for Undefined<'_> {
+    const BYTE_LEN: u8 = 1;
+    const FIELD_TYPE: Type = Type::UNDEFINED;
+
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn data(&self) -> Cow<'_, [u8]> {
+        Cow::Borrowed(self.0)
+    }
 }
 
 /// Liest ein 16-Bit-RGB-PNG zurück in ein [`Image`], z. B. Referenzbilder.
@@ -204,12 +246,14 @@ mod tests {
             pixels: vec![[0.0, 0.5, 1.0], [1.0, 0.0, 0.25]],
         };
         let mut bytes = Vec::new();
-        write_png16(&image, &mut bytes, Some(360.0)).unwrap();
+        let icc = crate::icc::srgb_profile();
+        write_png16(&image, &mut bytes, Some(360.0), Some(&icc)).unwrap();
 
         let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         let mut reader = decoder.read_info().unwrap();
         let info = reader.info();
         assert_eq!(info.bit_depth, png::BitDepth::Sixteen);
+        assert_eq!(info.icc_profile.as_deref(), Some(icc.as_slice()));
         assert_eq!(info.pixel_dims.unwrap().xppu, 14173); // 360 dpi
         let mut buf = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut buf).unwrap();
@@ -232,7 +276,8 @@ mod tests {
         };
         // `Cursor` macht aus einem Vec etwas, das `Write + Seek` kann.
         let mut file = std::io::Cursor::new(Vec::new());
-        write_tiff16(&image, &mut file, Some(360.0)).unwrap();
+        let icc = crate::icc::srgb_profile();
+        write_tiff16(&image, &mut file, Some(360.0), Some(&icc)).unwrap();
 
         file.set_position(0);
         let mut decoder = tiff::decoder::Decoder::new(file).unwrap();
@@ -241,6 +286,9 @@ mod tests {
         // Die Auflösung steht als Bruch drin: 36000/100 = 360 dpi.
         let x_res = decoder.get_tag(tiff::tags::Tag::XResolution).unwrap();
         assert_eq!(x_res, tiff::decoder::ifd::Value::Rational(36000, 100));
+        // Das Profil steckt unverändert im Tag 34675.
+        let profile = decoder.get_tag_u8_vec(Tag::IccProfile).unwrap();
+        assert_eq!(profile, icc);
         match decoder.read_image().unwrap() {
             tiff::decoder::DecodingResult::U16(data) => assert_eq!(data, to_u16(&image)),
             _ => panic!("16 Bit erwartet"),
