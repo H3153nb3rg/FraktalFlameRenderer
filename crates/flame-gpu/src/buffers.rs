@@ -13,7 +13,7 @@ use flame_core::scene::symmetry_transforms;
 use flame_core::{Affine, Scene, Transform, Variation};
 
 /// Gegenstück zu `Params` im Shader. Muss ein Vielfaches von 16 Byte groß
-/// sein, weil es als Uniform-Puffer gebunden wird.
+/// sein, weil es als Uniform-Puffer gebunden wird (hier 80 Byte).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct Params {
@@ -30,6 +30,8 @@ pub struct Params {
     pub corner: [f32; 2],
     pub cells_per_unit: f32,
     pub extra_threads: u32,
+    pub band_rows: u32,
+    pub _pad: [u32; 3],
 }
 
 /// Gegenstück zu `XForm` im Shader.
@@ -65,6 +67,16 @@ pub struct ThreadState {
     pub rng: [u32; 4],
     pub fuse: u32,
     pub _pad: [u32; 3],
+}
+
+/// Was sich von Runde zu Runde ändert.
+#[derive(Debug, Clone, Copy)]
+pub struct Round {
+    pub iterations_per_thread: u32,
+    /// So viele Threads (die ersten) rechnen einen Schritt mehr.
+    pub extra_threads: u32,
+    /// Erste Runde: Ketten neu starten.
+    pub first: bool,
 }
 
 /// Alle Szenendaten für die GPU, fertig zum Hochladen.
@@ -160,9 +172,8 @@ impl SceneBuffers {
         scene: &Scene,
         geometry: &Geometry,
         seed: u64,
-        iterations_per_thread: u32,
-        extra_threads: u32,
-        first_batch: bool,
+        band_rows: u32,
+        round: Round,
     ) -> Params {
         let cam = CameraMap::new(scene, geometry);
         Params {
@@ -171,15 +182,17 @@ impl SceneBuffers {
             xform_count: self.xform_count,
             has_final: u32::from(self.has_final),
             palette_len: self.palette.len() as u32,
-            iterations_per_thread,
+            iterations_per_thread: round.iterations_per_thread,
             // Beide Hälften des 64-Bit-Seeds sollen zählen.
             seed: (seed ^ (seed >> 32)) as u32,
-            first_batch: u32::from(first_batch),
+            first_batch: u32::from(round.first),
             center: [cam.center.x as f32, cam.center.y as f32],
             cos_sin: [cam.cos as f32, cam.sin as f32],
             corner: [cam.corner.x as f32, cam.corner.y as f32],
             cells_per_unit: cam.cells_per_unit as f32,
-            extra_threads,
+            extra_threads: round.extra_threads,
+            band_rows,
+            _pad: [0; 3],
         }
     }
 }
@@ -200,7 +213,7 @@ mod tests {
     fn struct_sizes_match_the_shader() {
         // Diese Größen ergeben sich aus den WGSL-Regeln; stimmen sie nicht,
         // liest der Shader Unsinn.
-        assert_eq!(std::mem::size_of::<Params>(), 64);
+        assert_eq!(std::mem::size_of::<Params>(), 80);
         assert_eq!(std::mem::size_of::<GpuXForm>(), 72);
         assert_eq!(std::mem::size_of::<GpuVariation>(), 8);
         assert_eq!(std::mem::size_of::<ThreadState>(), 48);

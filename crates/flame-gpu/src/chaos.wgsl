@@ -40,6 +40,11 @@ struct Params {
     // Die ersten `extra_threads` Threads rechnen einen Schritt mehr, damit
     // die Gesamtzahl der Iterationen genau stimmt.
     extra_threads: u32,
+    // Histogramm-Zeilen pro Band (siehe unten), und Füllwerte auf 80 Byte.
+    band_rows: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
 struct XForm {
@@ -83,9 +88,30 @@ struct ThreadState {
 @group(0) @binding(3) var<storage, read> selector: array<f32>;
 @group(0) @binding(4) var<storage, read> palette: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> states: array<ThreadState>;
-// 4 Werte je Zelle: R, G, B, Treffer, jeweils · FIXED_SCALE.
-@group(0) @binding(6) var<storage, read_write> hist: array<atomic<u32>>;
-@group(0) @binding(7) var<storage, read_write> accum: array<f32>;
+// Das Histogramm ist nach Bildzeilen in bis zu vier Bänder geteilt, jedes
+// in eigenen Puffern. Grund: Ein einzelner Puffer darf nicht beliebig groß
+// sein (oft höchstens 2 oder 4 GB), ein A2-Druck braucht aber mehr.
+// Band k enthält die Zeilen k · band_rows bis (k + 1) · band_rows - 1.
+// Nicht benutzte Bänder sind winzige Platzhalter-Puffer.
+//
+// hist: 4 Werte je Zelle (R, G, B, Treffer), jeweils · FIXED_SCALE.
+@group(0) @binding(6) var<storage, read_write> hist0: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read_write> hist1: array<atomic<u32>>;
+@group(0) @binding(8) var<storage, read_write> hist2: array<atomic<u32>>;
+@group(0) @binding(9) var<storage, read_write> hist3: array<atomic<u32>>;
+// accum: dasselbe als f32, wird von `flush` aufsummiert.
+@group(0) @binding(10) var<storage, read_write> accum0: array<f32>;
+@group(0) @binding(11) var<storage, read_write> accum1: array<f32>;
+@group(0) @binding(12) var<storage, read_write> accum2: array<f32>;
+@group(0) @binding(13) var<storage, read_write> accum3: array<f32>;
+// stats[0]: größter u32-Wert, den `flush` gesehen hat. Daraus berechnet die
+// Rust-Seite, wie lange sie bis zum nächsten `flush` warten darf.
+@group(0) @binding(14) var<storage, read_write> stats: array<atomic<u32>>;
+
+// Für `flush`: Maximum innerhalb einer Arbeitsgruppe. `var<workgroup>` teilen
+// sich alle Threads einer Gruppe; das ist viel schneller als wenn alle
+// Threads auf dieselbe Stelle im globalen Speicher zugreifen.
+var<workgroup> group_max: atomic<u32>;
 
 const FIXED_SCALE: f32 = 256.0;
 const FUSE: u32 = 20u;
@@ -219,8 +245,10 @@ fn is_bad(p: vec2<f32>) -> bool {
     return p.x != p.x || p.y != p.y || abs(p.x) > ESCAPE || abs(p.y) > ESCAPE;
 }
 
-// Welt → Histogramm-Zelle; NO_XFORM (also „keine Zelle“), wenn außerhalb.
-fn cell_index(p: vec2<f32>) -> u32 {
+// Welt → Histogramm-Zelle als (Spalte, Zeile); NO_CELL, wenn außerhalb.
+const NO_CELL: vec2<u32> = vec2(0xffffffffu, 0xffffffffu);
+
+fn cell_of(p: vec2<f32>) -> vec2<u32> {
     let d = p - params.center;
     let c = params.cos_sin.x;
     let s = params.cos_sin.y;
@@ -228,13 +256,49 @@ fn cell_index(p: vec2<f32>) -> u32 {
     let cell = floor((rotated - params.corner) * params.cells_per_unit);
     if cell.x < 0.0 || cell.y < 0.0
         || cell.x >= f32(params.hist_width) || cell.y >= f32(params.hist_height) {
-        return NO_XFORM;
+        return NO_CELL;
     }
-    return u32(cell.y) * params.hist_width + u32(cell.x);
+    return vec2<u32>(cell);
 }
 
-fn add_fixed(index: u32, value: f32) {
-    atomicAdd(&hist[index], u32(value * FIXED_SCALE + 0.5));
+fn fixed(value: f32) -> u32 {
+    return u32(value * FIXED_SCALE + 0.5);
+}
+
+// Addiert einen Treffer (Farbe schon mit Deckkraft gewichtet) in das Band,
+// zu dem die Zeile gehört. WGSL kann Puffer nicht in ein Array stecken und
+// per Index wählen, deshalb das `switch` mit je einem Fall pro Band.
+fn plot(cell: vec2<u32>, rgb: vec3<f32>, opacity: f32) {
+    let band = cell.y / params.band_rows;
+    let row = cell.y - band * params.band_rows;
+    let i = (row * params.hist_width + cell.x) * 4u;
+    let v = vec4(fixed(rgb.r), fixed(rgb.g), fixed(rgb.b), fixed(opacity));
+    switch band {
+        case 0u: {
+            atomicAdd(&hist0[i], v.x);
+            atomicAdd(&hist0[i + 1u], v.y);
+            atomicAdd(&hist0[i + 2u], v.z);
+            atomicAdd(&hist0[i + 3u], v.w);
+        }
+        case 1u: {
+            atomicAdd(&hist1[i], v.x);
+            atomicAdd(&hist1[i + 1u], v.y);
+            atomicAdd(&hist1[i + 2u], v.z);
+            atomicAdd(&hist1[i + 3u], v.w);
+        }
+        case 2u: {
+            atomicAdd(&hist2[i], v.x);
+            atomicAdd(&hist2[i + 1u], v.y);
+            atomicAdd(&hist2[i + 2u], v.z);
+            atomicAdd(&hist2[i + 3u], v.w);
+        }
+        default: {
+            atomicAdd(&hist3[i], v.x);
+            atomicAdd(&hist3[i + 1u], v.y);
+            atomicAdd(&hist3[i + 2u], v.z);
+            atomicAdd(&hist3[i + 3u], v.w);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -317,36 +381,69 @@ fn chaos(@builtin(global_invocation_id) id: vec3<u32>) {
             opacity *= f.opacity;
         }
 
-        let cell = cell_index(p);
-        if cell == NO_XFORM {
+        let cell = cell_of(p);
+        if cell.x == NO_CELL.x {
             continue;
         }
         let pi = min(u32(clamp(color, 0.0, 1.0) * f32(params.palette_len)), params.palette_len - 1u);
-        let rgb = palette[pi].rgb * opacity;
-        add_fixed(cell * 4u, rgb.r);
-        add_fixed(cell * 4u + 1u, rgb.g);
-        add_fixed(cell * 4u + 2u, rgb.b);
-        add_fixed(cell * 4u + 3u, opacity);
+        plot(cell, palette[pi].rgb * opacity, opacity);
     }
 
     st.rng = rng;
     states[thread] = st;
 }
 
+// Liest einen Wert aus dem passenden Band und setzt ihn dort auf 0.
+fn take(band: u32, j: u32) -> u32 {
+    switch band {
+        case 0u: { return atomicExchange(&hist0[j], 0u); }
+        case 1u: { return atomicExchange(&hist1[j], 0u); }
+        case 2u: { return atomicExchange(&hist2[j], 0u); }
+        default: { return atomicExchange(&hist3[j], 0u); }
+    }
+}
+
+fn add_accum(band: u32, j: u32, value: f32) {
+    switch band {
+        case 0u: { accum0[j] += value; }
+        case 1u: { accum1[j] += value; }
+        case 2u: { accum2[j] += value; }
+        default: { accum3[j] += value; }
+    }
+}
+
 // Überträgt das u32-Histogramm in das f32-Histogramm und leert es.
-// Ein Thread je Wert; zweidimensional gestartet, weil eine Dimension
-// höchstens 65 535 Arbeitsgruppen haben darf.
+// Ein Thread je Wert über alle Bänder hinweg; zweidimensional gestartet,
+// weil eine Dimension höchstens 65 535 Arbeitsgruppen haben darf.
 @compute @workgroup_size(256)
 fn flush(
     @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
     @builtin(num_workgroups) groups: vec3<u32>,
 ) {
     let i = id.x + id.y * groups.x * 256u;
-    if i >= arrayLength(&accum) {
-        return;
+    let values_per_band = params.band_rows * params.hist_width * 4u;
+    var v = 0u;
+    if i < params.hist_height * params.hist_width * 4u {
+        let band = i / values_per_band;
+        let j = i - band * values_per_band;
+        v = take(band, j);
+        // Leere Werte nicht schreiben: spart bei großen Bildern viel Bandbreite.
+        if v != 0u {
+            add_accum(band, j, f32(v) / FIXED_SCALE);
+        }
     }
-    let v = atomicExchange(&hist[i], 0u);
-    if v != 0u {
-        accum[i] += f32(v) / FIXED_SCALE;
+
+    // Maximum bestimmen: erst in der Gruppe, dann ein Thread pro Gruppe global.
+    // `workgroupBarrier` wartet, bis alle Threads der Gruppe hier angekommen
+    // sind; deshalb darf vorher kein Thread mit `return` aussteigen.
+    if local == 0u {
+        atomicStore(&group_max, 0u);
+    }
+    workgroupBarrier();
+    atomicMax(&group_max, v);
+    workgroupBarrier();
+    if local == 0u {
+        atomicMax(&stats[0], atomicLoad(&group_max));
     }
 }

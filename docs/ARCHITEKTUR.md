@@ -38,6 +38,13 @@ Kurzfassung des Konzepts vom 4.12.2026.
   Eine Runde hat höchstens 2²³ Iterationen, damit selbst eine einzelne Zelle
   nicht überlaufen kann. Danach addiert der Pass `flush` alles in ein
   f32-Histogramm und leert das u32-Histogramm.
+- Phase 2: Das Histogramm liegt nach Bildzeilen in bis zu vier Bändern
+  (`hist0`…`hist3`, `accum0`…`accum3`), weil ein Puffer höchstens
+  `max_storage_buffer_binding_size` groß sein darf (DX12/Vulkan: knapp 2 GB).
+  Die Aufteilung rechnet `bands.rs` ohne GPU aus.
+- `flush` läuft nicht mehr nach jeder Runde, sondern adaptiv: Der Pass meldet
+  den größten u32-Wert, daraus schätzt `next_interval`, wie viele Runden bis
+  zu einem Viertel von `u32::MAX` noch Platz ist (höchstens 64).
 - Das f32-Histogramm wird am Ende in den RAM kopiert; Dichteschätzung und Tone
   Mapping sind dieselben wie beim CPU-Renderer.
 - Die GPU wird gegen dieselben Referenzbilder getestet wie die CPU; in der CI
@@ -51,4 +58,6 @@ Kurzfassung des Konzepts vom 4.12.2026.
 | 720 ppi, 1× | 205 MP | 3,3 GB |
 | 720 ppi, 2×2 Oversampling | 205 MP | 13,1 GB |
 
-Zielgrafikkarte ist eine RTX 5060 Ti mit 16 GB.
+Zielgrafikkarte ist eine RTX 5060 Ti mit 16 GB. Auf der GPU liegt das
+Histogramm doppelt (u32 zum Sammeln, f32 zum Aufsummieren): 360 ppi mit 2×2
+Oversampling braucht also etwa 6,4 GB, 720 ppi mit 2×2 passt so noch nicht.
