@@ -14,11 +14,16 @@ use eframe::egui::{self, Color32, ComboBox, DragValue, Grid, Slider, Ui};
 use flame_core::scene::{Camera, Filter, ToneMap};
 use flame_core::{Affine, Scene, Transform, Variation, WeightedVariation};
 
+use crate::export::{PAPERS, pixels};
+
 /// Alle Bereiche untereinander.
 pub fn scene_editor(ui: &mut Ui, scene: &mut Scene) -> bool {
     let mut changed = false;
     // `|=` heißt `changed = changed | …`; anders als `||` wird die rechte
     // Seite immer ausgewertet, sonst würden spätere Bereiche nicht gezeichnet.
+    egui::CollapsingHeader::new("Format")
+        .default_open(true)
+        .show(ui, |ui| changed |= format(ui, &mut scene.size));
     egui::CollapsingHeader::new("Kamera")
         .default_open(true)
         .show(ui, |ui| changed |= camera(ui, &mut scene.camera));
@@ -30,6 +35,48 @@ pub fn scene_editor(ui: &mut Ui, scene: &mut Scene) -> bool {
     egui::CollapsingHeader::new(format!("Transformationen ({})", scene.transforms.len()))
         .default_open(true)
         .show(ui, |ui| changed |= transforms(ui, scene));
+    changed
+}
+
+/// Bildgröße in Pixeln; bestimmt das Seitenverhältnis der Vorschau.
+fn format(ui: &mut Ui, size: &mut Option<[u32; 2]>) -> bool {
+    let mut changed = false;
+    // `unwrap_or` liefert den Inhalt oder, bei `None`, den Ersatzwert.
+    let [mut w, mut h] = size.unwrap_or([2000, 2000]);
+    Grid::new("format").num_columns(2).show(ui, |ui| {
+        ui.label("Breite px");
+        changed |= ui.add(DragValue::new(&mut w).range(16..=100_000)).changed();
+        ui.end_row();
+        ui.label("Höhe px");
+        changed |= ui.add(DragValue::new(&mut h).range(16..=100_000)).changed();
+        ui.end_row();
+    });
+    ComboBox::from_id_salt("paper")
+        .selected_text("Vorlage …")
+        .show_ui(ui, |ui| {
+            for paper in &PAPERS {
+                let [pw, ph] = paper.mm.map(|mm| pixels(mm, 360.0));
+                if ui.button(format!("{} hoch, 360 ppi", paper.name)).clicked() {
+                    (w, h) = (pw, ph);
+                    changed = true;
+                }
+                if ui.button(format!("{} quer, 360 ppi", paper.name)).clicked() {
+                    (w, h) = (ph, pw);
+                    changed = true;
+                }
+            }
+            if ui.button("Quadrat").clicked() {
+                (w, h) = (w.max(h), w.max(h));
+                changed = true;
+            }
+            if ui.button("16:9 (3840 × 2160)").clicked() {
+                (w, h) = (3840, 2160);
+                changed = true;
+            }
+        });
+    if changed {
+        *size = Some([w, h]);
+    }
     changed
 }
 

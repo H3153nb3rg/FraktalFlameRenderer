@@ -79,8 +79,14 @@ Links stehen die Regler für Kamera, Tone Mapping, Filter und
 Transformationen, rechts die Vorschau. Sie rendert im Hintergrund in drei
 Stufen (10, 100, 1000 Iterationen pro Pixel), erst grob, dann fein, und
 fängt bei jeder Änderung neu an. Im Bild verschiebt Ziehen die Kamera, das
-Mausrad zoomt. „Datei → Speichern als …“ schreibt die Szene als JSON, die
-`flame-cli` dann in voller Größe rendert.
+Mausrad zoomt. Strg+Z/Strg+Y macht Änderungen rückgängig bzw. wiederholt
+sie. Unter „Format“ steht die Bildgröße (mit Vorlagen für A2 bis A4 bei
+360 ppi); sie bestimmt das Seitenverhältnis der Vorschau und wird mit der
+Szene gespeichert.
+
+„Datei → Bild rendern …“ rendert in Druckgröße als 16-Bit-TIFF oder -PNG,
+im Hintergrund und mit Fortschrittsbalken. „Datei → Speichern als …“
+schreibt die Szene als JSON, die `flame-cli` ebenso rendern kann.
 
 ![Der Editor](docs/editor.jpg)
 
