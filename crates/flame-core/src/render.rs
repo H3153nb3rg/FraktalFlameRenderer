@@ -345,7 +345,7 @@ fn palette_lookup(palette: &[[f64; 3]], c: f64) -> [f64; 3] {
 /// Gespeichert werden kumulierte Gewichte: Für die Gewichte 1, 3, 2 sind das
 /// 1, 4, 6. Eine Zufallszahl r ∈ [0, 6) fällt dann per binärer Suche in genau
 /// einen Abschnitt.
-struct Selector {
+pub struct Selector {
     /// Tabelle ohne Vorgänger (Start der Kette).
     base: Vec<f64>,
     /// Eine Tabelle je Vorgänger, nur wenn die Szene Xaos hat.
@@ -353,7 +353,7 @@ struct Selector {
 }
 
 impl Selector {
-    fn new(scene: &Scene, extra_symmetry: usize) -> Self {
+    pub fn new(scene: &Scene, extra_symmetry: usize) -> Self {
         let n = scene.transforms.len();
         // Symmetrie-Transformationen haben Gewicht 1 und Xaos-Faktor 1.
         let weights: Vec<f64> = scene
@@ -395,6 +395,20 @@ impl Selector {
         }
     }
 
+    /// Die kumulierten Tabellen: zuerst die ohne Vorgänger, dann eine je
+    /// Vorgänger (ohne Xaos alle gleich). Die GPU bekommt sie so als Liste.
+    pub fn tables(&self) -> Vec<&[f64]> {
+        let n = self.base.len();
+        let mut out = vec![self.base.as_slice()];
+        for i in 0..n {
+            out.push(match &self.by_previous {
+                Some(rows) => rows[i].as_slice(),
+                None => self.base.as_slice(),
+            });
+        }
+        out
+    }
+
     fn pick(&self, previous: Option<usize>, rng: &mut Rng) -> usize {
         let table = match (previous, &self.by_previous) {
             (Some(p), Some(rows)) => &rows[p],
@@ -420,20 +434,20 @@ fn cumulative(weights: &[f64]) -> Vec<f64> {
 
 /// Rechnet Weltkoordinaten in Histogramm-Zellen um, wie flam3: Drehung um die
 /// Bildmitte gegen den Uhrzeigersinn, y wächst nach unten (Bildzeilen).
-struct CameraMap {
-    center: Point,
-    cos: f64,
-    sin: f64,
+pub struct CameraMap {
+    pub center: Point,
+    pub cos: f64,
+    pub sin: f64,
     /// Linke obere Ecke in Weltkoordinaten (nach der Drehung).
-    corner: Point,
+    pub corner: Point,
     /// Histogramm-Zellen pro Welteinheit.
-    cells_per_unit: f64,
-    width: usize,
-    height: usize,
+    pub cells_per_unit: f64,
+    pub width: usize,
+    pub height: usize,
 }
 
 impl CameraMap {
-    fn new(scene: &Scene, geometry: &Geometry) -> Self {
+    pub fn new(scene: &Scene, geometry: &Geometry) -> Self {
         let (width, height) = geometry.histogram_size();
         // Maßstab aus der Bildbreite ohne Rand; der Rand liegt außerhalb.
         let cells_per_unit = (geometry.width * geometry.oversample) as f64 / scene.camera.width;
@@ -453,7 +467,7 @@ impl CameraMap {
         }
     }
 
-    fn cell_index(&self, p: Point) -> Option<usize> {
+    pub fn cell_index(&self, p: Point) -> Option<usize> {
         let dx = p.x - self.center.x;
         let dy = p.y - self.center.y;
         let x = dx * self.cos - dy * self.sin + self.center.x;
