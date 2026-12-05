@@ -7,7 +7,7 @@
 //! letzte `Arc` verschwindet.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -51,6 +51,8 @@ pub struct Status {
     done: AtomicU64,
     total: AtomicU64,
     started: Instant,
+    /// Vom Knopf „Abbrechen“ gesetzt, vom Renderer abgefragt.
+    cancel: AtomicBool,
     /// `None`, solange es läuft; dann Erfolg (Meldung) oder Fehler.
     result: Mutex<Option<Result<String, String>>>,
     ctx: egui::Context,
@@ -66,6 +68,10 @@ impl Progress for Status {
         // Die Oberfläche soll den Balken nachziehen, auch ohne Mausbewegung.
         self.ctx.request_repaint();
     }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
 }
 
 impl Status {
@@ -75,6 +81,16 @@ impl Status {
         let total = self.total.load(Ordering::Relaxed).max(1);
         let done = self.done.load(Ordering::Relaxed);
         (stage, (done as f64 / total as f64) as f32)
+    }
+
+    /// Bittet den Render-Thread aufzuhören. Er merkt es beim nächsten
+    /// Nachfragen (spätestens nach einem Block bzw. einer GPU-Runde).
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelling(&self) -> bool {
+        self.cancelled()
     }
 
     pub fn seconds(&self) -> f64 {
@@ -100,6 +116,7 @@ pub fn start(
         done: AtomicU64::new(0),
         total: AtomicU64::new(1),
         started: Instant::now(),
+        cancel: AtomicBool::new(false),
         result: Mutex::new(None),
         ctx,
     });
@@ -132,6 +149,11 @@ fn run(
         }
         Err(_) => {
             let out = render_with_progress(scene, settings, progress);
+            // Die CPU liefert bei einem Abbruch das halbe Histogramm; ein
+            // halbes Bild wollen wir aber nicht speichern.
+            if progress.cancelled() {
+                return Err("abgebrochen".into());
+            }
             tone_map_with_progress(&out.histogram, scene, settings, progress)
         }
     };
@@ -174,6 +196,30 @@ mod tests {
         assert_eq!((image.width, image.height), (64, 48));
         assert!(image.pixels.iter().any(|p| p[0] > 0.0), "Bild ist schwarz");
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn cancelled_render_saves_nothing() {
+        let scene: Scene =
+            serde_json::from_str(include_str!("../../../examples/sierpinski.json")).unwrap();
+        let settings = RenderSettings {
+            width: 64,
+            height: 48,
+            ..RenderSettings::default()
+        };
+        // Schon vor dem Start abgebrochen.
+        struct Stop;
+        impl Progress for Stop {
+            fn report(&self, _: Stage, _: u64, _: u64) {}
+            fn cancelled(&self) -> bool {
+                true
+            }
+        }
+        let path = std::env::temp_dir().join("flame-app-export-cancel.png");
+        let _ = std::fs::remove_file(&path);
+        let err = run(&scene, &settings, 360.0, &path, &Stop).unwrap_err();
+        assert_eq!(err, "abgebrochen");
+        assert!(!path.exists());
     }
 
     #[test]

@@ -69,6 +69,23 @@ meldet je 2²⁰ Iterationen und Worker; die GPU meldet erst, wenn ein Auftrag
 wirklich fertig ist, wartet dafür aber immer nur auf den vorletzten, damit
 die Karte nie leerläuft.
 
+## Abbrechen und Checkpoints (Phase 4)
+
+- `Progress::cancelled()` fragt, ob aufgehört werden soll. Die CPU prüft es
+  je Block (2²⁰ Iterationen), die GPU vor jeder Runde. Was bis dahin
+  gerechnet ist, bleibt im Histogramm.
+- `flame_core::checkpoint::Checkpoint` hält Szene, Einstellungen, erledigte
+  Iterationen und das f32-Histogramm. Datei: Kennung, Version, JSON-Kopf,
+  dann die Zellen als f32 (little-endian). Gespeichert wird erst in eine
+  temporäre Datei, dann umbenannt.
+- Fortsetzen nimmt neue Zufallszahlen (`segment_seed(seed, erledigt)`). Bei
+  0 erledigten Iterationen bleibt der Seed gleich, deshalb ändern sich die
+  Referenzbilder nicht.
+- Auf der GPU lädt `advance` das Histogramm in die f32-Puffer, rechnet weiter
+  und liest es zurück; `image_from` macht daraus das Bild.
+- serde_json braucht das Feature `float_roundtrip`, sonst kann eine geladene
+  Szene im letzten Bit abweichen und passt nicht mehr zum Checkpoint.
+
 ## Editor (Phase 3, `flame-app`)
 
 - eframe/egui mit OpenGL (`glow`) für die Oberfläche. Der Renderer hat seine

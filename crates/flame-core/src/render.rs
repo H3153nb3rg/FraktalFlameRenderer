@@ -16,6 +16,7 @@
 //! Druckformate ist das der falsche Weg, dort übernimmt später die GPU.
 
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::filter::{DensityKernels, SpatialFilter};
 use crate::progress::{Counter, Progress, Stage};
@@ -37,7 +38,7 @@ const PROGRESS_BLOCK: u64 = 1 << 20;
 /// gestartet. Verhindert, dass NaN oder Unendlich die Kette vergiften.
 const ESCAPE_RADIUS_SQR: f64 = 1e20;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RenderSettings {
     /// Ausgabegröße in Pixeln.
     pub width: u32,
@@ -178,56 +179,115 @@ pub fn render(scene: &Scene, settings: &RenderSettings) -> RenderOutput {
 ///
 /// `&dyn Progress` ist ein Verweis auf „irgendetwas, das Progress kann“.
 /// Welcher Typ genau, entscheidet sich erst zur Laufzeit (`dyn` = dynamisch).
+///
+/// Meldet `progress` einen Abbruch, kommt ein unvollständiges Histogramm
+/// zurück; `iterations` sagt dann, wie viele Iterationen drin sind.
 pub fn render_with_progress(
     scene: &Scene,
     settings: &RenderSettings,
     progress: &dyn Progress,
 ) -> RenderOutput {
+    let part = render_part(scene, settings, 0, settings.total_iterations(), progress);
+    RenderOutput {
+        histogram: part.histogram,
+        geometry: Geometry::new(scene, settings),
+        iterations: part.iterations,
+        restarts: part.restarts,
+        workers: part.workers,
+    }
+}
+
+/// Ergebnis von [`render_part`].
+pub struct Part {
+    pub histogram: Histogram,
+    /// Tatsächlich gerechnete Iterationen (weniger, wenn abgebrochen).
+    pub iterations: u64,
+    pub restarts: u64,
+    pub workers: usize,
+}
+
+/// Startwert für ein Teilstück, das nach `done` Iterationen beginnt.
+///
+/// Wird ein Render fortgesetzt, darf er nicht dieselben Zufallszahlen wie
+/// beim ersten Mal benutzen, sonst würden dieselben Punkte doppelt gezählt.
+/// Für `done = 0` bleibt der Seed unverändert, damit ein Render in einem
+/// Stück genau dieselben Bilder liefert wie bisher.
+pub fn segment_seed(seed: u64, done: u64) -> u64 {
+    if done == 0 {
+        seed
+    } else {
+        seed ^ done.wrapping_mul(0xD1B5_4A32_D192_ED03).rotate_left(29)
+    }
+}
+
+/// Rechnet die Iterationen `done..until` eines Renders in ein neues
+/// Histogramm. So lässt sich ein langer Render in Stücken rechnen,
+/// unterbrechen und fortsetzen (siehe [`crate::checkpoint`]).
+pub fn render_part(
+    scene: &Scene,
+    settings: &RenderSettings,
+    done: u64,
+    until: u64,
+    progress: &dyn Progress,
+) -> Part {
     let geometry = Geometry::new(scene, settings);
     let (hw, hh) = geometry.histogram_size();
     let workers = worker_count(settings, hw, hh);
-    let total = settings.total_iterations();
+    let count = until.saturating_sub(done);
+    let seed = segment_seed(settings.seed, done);
 
     // Die Arbeit wird in eine feste Zahl von Paketen geteilt, jedes mit
     // eigenem Seed. Welcher Worker welches Paket rechnet, ändert am Bild
     // fast nichts (nur die Reihenfolge beim Addieren). So ergibt derselbe
     // Seed auf jedem Rechner dieselben Punktfolgen, egal wie viele Kerne er hat.
-    let chunks = CHUNKS.min(total.max(1));
-    let per_chunk = total / chunks;
-    let remainder = total % chunks;
+    let chunks = CHUNKS.min(count.max(1));
+    let per_chunk = count / chunks;
+    let remainder = count % chunks;
 
     let plan = Plan::new(scene, &geometry);
-    let counter = Counter::new(progress, Stage::ChaosGame, total);
+    let counter = Counter::starting_at(
+        progress,
+        Stage::ChaosGame,
+        done,
+        settings.total_iterations(),
+    );
 
     // `into_par_iter` verteilt die Worker-Nummern auf die Threads von rayon.
     // Worker w rechnet die Pakete w, w + workers, w + 2·workers, … in sein
     // eigenes Histogramm. `collect` sammelt die Histogramme in fester Reihenfolge.
-    let parts: Vec<(Histogram, u64)> = (0..workers)
+    let parts: Vec<(Histogram, u64, u64)> = (0..workers)
         .into_par_iter()
         .map(|w| {
             let mut hist = Histogram::new(hw, hh);
             let mut restarts = 0;
+            let mut iterations = 0;
             // `step_by` nimmt nur jedes `workers`-te Element.
             for chunk in (w as u64..chunks).step_by(workers) {
+                if counter.cancelled() {
+                    break;
+                }
                 let n = per_chunk + u64::from(chunk < remainder);
-                let seed = settings.seed ^ (chunk + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                restarts += plan.run(n, seed, &mut hist, &counter);
+                let chunk_seed = seed ^ (chunk + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                let (r, i) = plan.run(n, chunk_seed, &mut hist, &counter);
+                restarts += r;
+                iterations += i;
             }
-            (hist, restarts)
+            (hist, restarts, iterations)
         })
         .collect();
 
     let mut parts = parts.into_iter();
-    let (mut histogram, mut restarts) = parts.next().expect("mindestens ein Worker");
-    for (h, r) in parts {
+    let (mut histogram, mut restarts, mut iterations) =
+        parts.next().expect("mindestens ein Worker");
+    for (h, r, i) in parts {
         histogram.add(&h);
         restarts += r;
+        iterations += i;
     }
 
-    RenderOutput {
+    Part {
         histogram,
-        geometry,
-        iterations: total,
+        iterations,
         restarts,
         workers,
     }
@@ -271,8 +331,15 @@ impl<'a> Plan<'a> {
     }
 
     /// Ein Paket: `iterations` Schritte des Chaos Game in das Histogramm des
-    /// Workers. Gibt die Zahl der Neustarts zurück.
-    fn run(&self, iterations: u64, seed: u64, hist: &mut Histogram, counter: &Counter) -> u64 {
+    /// Workers. Gibt die Zahl der Neustarts und der tatsächlich gerechneten
+    /// Iterationen zurück (weniger bei Abbruch).
+    fn run(
+        &self,
+        iterations: u64,
+        seed: u64,
+        hist: &mut Histogram,
+        counter: &Counter,
+    ) -> (u64, u64) {
         let mut rng = Rng::new(seed);
         let mut restarts = 0;
 
@@ -281,12 +348,16 @@ impl<'a> Plan<'a> {
         // Eine Meldung pro Iteration wäre viel zu teuer.
         let mut left = iterations;
         while left > 0 {
+            // Zwischen zwei Blöcken nachsehen, ob abgebrochen werden soll.
+            if counter.cancelled() {
+                break;
+            }
             let block = left.min(PROGRESS_BLOCK);
             left -= block;
             restarts += self.run_block(block, &mut state, &mut rng, hist);
             counter.add(block);
         }
-        restarts
+        (restarts, iterations - left)
     }
 
     /// `iterations` Schritte ab `state`; `&mut` erlaubt, den Zustand für den

@@ -40,6 +40,15 @@ pub trait Progress: Sync {
     /// `done` von `total` ist erledigt. Wird oft aufgerufen (viele Male pro
     /// Sekunde, auch von mehreren Threads), sollte also schnell sein.
     fn report(&self, stage: Stage, done: u64, total: u64);
+
+    /// Soll das Rendern abbrechen? Die Renderer fragen das regelmäßig und
+    /// hören dann auf; was bis dahin gerechnet ist, bleibt erhalten (siehe
+    /// [`crate::checkpoint`]). Ein Trait darf Methoden mit fertigem Rumpf
+    /// haben („default method“); wer nichts abbrechen will, muss sie nicht
+    /// schreiben.
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// `()` ist der „leere“ Typ; als Progress bedeutet er: keine Anzeige.
@@ -71,13 +80,22 @@ pub struct Counter<'a> {
 
 impl<'a> Counter<'a> {
     pub fn new(progress: &'a dyn Progress, stage: Stage, total: u64) -> Self {
-        progress.report(stage, 0, total);
+        Self::starting_at(progress, stage, 0, total)
+    }
+
+    /// Wie `new`, aber `done` Einheiten sind schon erledigt (beim Fortsetzen).
+    pub fn starting_at(progress: &'a dyn Progress, stage: Stage, done: u64, total: u64) -> Self {
+        progress.report(stage, done, total);
         Self {
             progress,
             stage,
             total,
-            done: AtomicU64::new(0),
+            done: AtomicU64::new(done),
         }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.progress.cancelled()
     }
 
     /// `n` weitere Einheiten sind fertig.
