@@ -154,6 +154,21 @@ die Karte nie leerläuft.
   neu aus. Beim Kreuzen fällt Xaos weg, weil die Matrix nicht mehr passt.
 - Im Editor erzeugt ein eigener Thread die neun Varianten und rendert sie
   klein auf der CPU; die Grafikkarte bleibt der Vorschau.
+- `genome::learn::Preferences` lernt aus der Wahl im Editor. Je Variation
+  wird gezählt, wie oft sie gezeigt (`shown`) und gewählt (`chosen`) wurde.
+  Vorliebe = (chosen + 9·p) / (p · (shown + 9)), p = Anteil gewählter an
+  allen gezeigten Szenen; die 9 ist eine Vorannahme von einer Runde
+  durchschnittlicher Szenen. Vor jeder Wahl verblasst alles mit 0,97.
+- Daraus wird ein `Bias` (Faktor je Variation, auf ¼ bis 4 begrenzt), mit
+  dem `taste::pick_variation` die Gewichte multipliziert.
+  `random_biased`/`mutate_biased` reichen ihn durch; `random`/`mutate`
+  nehmen `Bias::NEUTRAL` und verhalten sich wie bisher.
+- „Neuland“ gegen den Tunnelblick: `Preferences::explore` gibt Faktor
+  9 / (9 + shown), bevorzugt also Seltenes, ohne auf Gefallen zu achten. Die
+  letzten Plätze im Raster nutzen ihn.
+- Gespeichert als JSON mit Variationsnamen im Konfigurationsordner
+  (`variants::preferences_path`), damit neue Variationen die Datei nicht
+  ungültig machen.
 
 ## Paletten (`flame_core::palette`, `flame-app/palette_editor.rs`)
 

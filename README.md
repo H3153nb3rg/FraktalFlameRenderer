@@ -140,6 +140,23 @@ Zufallsszenen mit denselben Seeds:
 
 ![Varianten der Spirale](docs/varianten.jpg)
 
+**Lernen aus der Wahl:** Jeder Klick im Varianten-Fenster ist ein Urteil.
+Der Editor merkt sich, welche Variationen in der gewählten Szene steckten
+und welche in den anderen, und würfelt künftig öfter, was gefiel, und
+seltener, was immer liegen blieb. Damit kein Tunnelblick entsteht:
+
+- Kein Faktor wird kleiner als ¼ oder größer als 4, nichts verschwindet ganz.
+- Die letzten Plätze im Raster (Regler „Neuland“, Standard 2) bevorzugen,
+  was bisher selten zu sehen war, egal ob es gefiel. Sie tragen ein Schild.
+- Ältere Wahlen verblassen; nach gut 20 Runden zählt eine nur noch halb.
+
+Unter „Gelernt“ steht, was das Genom bisher mag. Dort lässt sich das Lernen
+auch abschalten oder alles vergessen. Gespeichert wird es in
+`vorlieben.json` im Konfigurationsordner (Windows `%APPDATA%\fraktal-flame`,
+Linux `~/.config/fraktal-flame`, macOS `~/Library/Application Support/fraktal-flame`).
+
+![Varianten mit Neuland-Plätzen und dem Abschnitt „Gelernt“](docs/varianten-gelernt.jpg)
+
 Dasselbe auf der Kommandozeile, mit `--seed` reproduzierbar:
 
 ```sh

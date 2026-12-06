@@ -16,6 +16,7 @@
 
 use std::f64::consts::PI;
 
+use super::learn::Bias;
 use crate::rng::Rng;
 use crate::variation::MAX_PARAMS;
 use crate::{Affine, Variation, WeightedVariation};
@@ -125,13 +126,15 @@ pub fn ranges(v: Variation) -> &'static [Range] {
     }
 }
 
-/// Eine Variation nach [`variation_weight`], aber nicht `exclude`.
-pub fn pick_variation(rng: &mut Rng, exclude: Option<Variation>) -> Variation {
+/// Eine Variation nach [`variation_weight`], aber nicht `exclude`. Der
+/// [`Bias`] verschiebt die Gewichte nach dem, was bisher gefiel
+/// (siehe [`super::learn`]); [`Bias::NEUTRAL`] lässt sie, wie sie sind.
+pub fn pick_variation(rng: &mut Rng, exclude: Option<Variation>, bias: &Bias) -> Variation {
     let weight = |v: Variation| {
         if Some(v) == exclude {
             0.0
         } else {
-            variation_weight(v)
+            variation_weight(v) * bias.factor(v)
         }
     };
     let total: f64 = Variation::ALL.into_iter().map(weight).sum();
@@ -153,8 +156,9 @@ pub fn random_variation(
     rng: &mut Rng,
     weight: f64,
     exclude: Option<Variation>,
+    bias: &Bias,
 ) -> WeightedVariation {
-    let kind = pick_variation(rng, exclude);
+    let kind = pick_variation(rng, exclude, bias);
     let mut v = WeightedVariation::new(kind, weight);
     v.params = random_params(kind, rng);
     v
@@ -289,7 +293,7 @@ mod tests {
         let mut julian = 0;
         let mut blur = 0;
         for _ in 0..20_000 {
-            match pick_variation(&mut rng, None) {
+            match pick_variation(&mut rng, None, &Bias::NEUTRAL) {
                 Variation::Julian => julian += 1,
                 Variation::Blur => blur += 1,
                 _ => {}
@@ -305,7 +309,7 @@ mod tests {
         let mut rng = Rng::new(4);
         for _ in 0..2000 {
             assert_ne!(
-                pick_variation(&mut rng, Some(Variation::Linear)),
+                pick_variation(&mut rng, Some(Variation::Linear), &Bias::NEUTRAL),
                 Variation::Linear
             );
         }
