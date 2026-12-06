@@ -8,6 +8,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::rng::Rng;
 use crate::{Affine, Point, WeightedVariation};
 
 /// Aktuelle Version des JSON-Szenenformats.
@@ -34,13 +35,15 @@ pub struct Transform {
 }
 
 impl Transform {
-    /// Wendet die Transformation auf einen Punkt an.
-    pub fn apply(&self, p: Point) -> Point {
+    /// Wendet die Transformation auf einen Punkt an. `rng` brauchen nur
+    /// Variationen mit Zufall (z. B. `julia`, `blur`).
+    pub fn apply(&self, p: Point, rng: &mut Rng) -> Point {
         let q = self.pre.apply(p);
-        let sum = self
-            .variations
-            .iter()
-            .fold(Point::ORIGIN, |acc, v| acc + v.kind.apply(q) * v.weight);
+        // Die Summe aller Variationen. `fold` geht die Liste durch und trägt
+        // dabei einen Wert (hier die Summe) von Element zu Element weiter.
+        let sum = self.variations.iter().fold(Point::ORIGIN, |acc, v| {
+            acc + v.kind.apply(q, v.weight, &self.pre, rng)
+        });
         match &self.post {
             Some(post) => post.apply(sum),
             None => sum,
@@ -311,7 +314,7 @@ mod tests {
     #[test]
     fn transform_halves_towards_corner() {
         let scene = example();
-        let p = scene.transforms[1].apply(Point::new(1.0, 1.0));
+        let p = scene.transforms[1].apply(Point::new(1.0, 1.0), &mut Rng::new(1));
         assert_eq!(p, Point::new(1.0, 0.5));
     }
 
@@ -338,7 +341,7 @@ mod tests {
     #[test]
     fn symmetry_rotates_counter_clockwise() {
         let quarter = &symmetry_transforms(4)[0];
-        let q = quarter.apply(Point::new(1.0, 0.0));
+        let q = quarter.apply(Point::new(1.0, 0.0), &mut Rng::new(1));
         assert!(q.x.abs() < 1e-12 && (q.y - 1.0).abs() < 1e-12);
         assert_eq!(quarter.opacity, 1.0);
     }

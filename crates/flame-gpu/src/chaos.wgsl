@@ -124,6 +124,8 @@ const FUSE: u32 = 20u;
 const START_FUSE: u32 = 100u;
 const NO_XFORM: u32 = 0xffffffffu;
 const EPS: f32 = 1e-12;
+// Das EPS aus flam3, wo es in die Formel eingeht (siehe variation.rs).
+const FLAM3_EPS: f32 = 1e-10;
 const PI: f32 = 3.14159265358979;
 // Etwa die Wurzel aus dem ESCAPE_RADIUS_SQR des CPU-Renderers, passend zu f32.
 const ESCAPE: f32 = 1e10;
@@ -152,6 +154,20 @@ const BUBBLE: u32 = 19u;
 const CYLINDER: u32 = 20u;
 const TANGENT: u32 = 21u;
 const CROSS: u32 = 22u;
+const JULIA: u32 = 23u;
+const WAVES: u32 = 24u;
+const POPCORN: u32 = 25u;
+const RINGS: u32 = 26u;
+const FAN: u32 = 27u;
+const NOISE: u32 = 28u;
+const BLUR: u32 = 29u;
+const GAUSSIAN_BLUR: u32 = 30u;
+const ARCH: u32 = 31u;
+const SQUARE: u32 = 32u;
+const RAYS: u32 = 33u;
+const BLADE: u32 = 34u;
+const SECANT2: u32 = 35u;
+const TWINTRIAN: u32 = 36u;
 
 // ---------------------------------------------------------------------------
 // Zufallszahlen: xoshiro128**, die 32-Bit-Schwester des CPU-Generators.
@@ -196,10 +212,56 @@ fn hash(v: u32) -> u32 {
 // Transformationen
 // ---------------------------------------------------------------------------
 
-fn apply_variation(v: Variation, p: vec2<f32>) -> vec2<f32> {
+// Beitrag einer Variation, schon mit ihrem Gewicht multipliziert. Wie auf
+// der CPU benutzen ein paar Variationen das Gewicht in der Formel; alle
+// anderen rechnet `unweighted`.
+//
+// `rng` ist ein Zeiger (`ptr<function, …>`) auf den Zufallszustand des
+// Threads: Jede gezogene Zahl muss ihn weiterschieben, eine Kopie reicht
+// dafür nicht.
+fn apply_variation(v: Variation, p: vec2<f32>, t: XForm, rng: ptr<function, vec4<u32>>) -> vec2<f32> {
     let x = p.x;
     let y = p.y;
+    let w = v.weight;
     switch v.kind {
+        case ARCH: {
+            let a = next_f32(rng) * w * PI;
+            let s = sin(a);
+            return w * vec2(s, s * s / cos(a));
+        }
+        case RAYS: {
+            let a = w * next_f32(rng) * PI;
+            let r = w / (dot(p, p) + FLAM3_EPS);
+            return (w * tan(a) * r) * vec2(cos(x), sin(y));
+        }
+        case BLADE: {
+            let a = next_f32(rng) * w * length(p);
+            let s = sin(a);
+            let c = cos(a);
+            return (w * x) * vec2(c + s, c - s);
+        }
+        case SECANT2: {
+            let icr = 1.0 / cos(w * length(p));
+            return w * vec2(x, select(icr - 1.0, icr + 1.0, icr < 0.0));
+        }
+        case TWINTRIAN: {
+            let a = next_f32(rng) * w * length(p);
+            let s = sin(a);
+            // WGSL kennt kein log10 und keinen Test auf -∞. Untergrenze
+            // 1e-30 statt flam3s „bei -∞ nimm -30“: dasselbe Ergebnis.
+            let diff = log2(max(s * s, 1e-30)) * 0.30103 + cos(a);
+            return (w * x) * vec2(diff, diff - s * PI);
+        }
+        default: {
+            return w * unweighted(v.kind, p, t, rng);
+        }
+    }
+}
+
+fn unweighted(kind: u32, p: vec2<f32>, t: XForm, rng: ptr<function, vec4<u32>>) -> vec2<f32> {
+    let x = p.x;
+    let y = p.y;
+    switch kind {
         case SINUSOIDAL: {
             return vec2(sin(x), sin(y));
         }
@@ -291,6 +353,52 @@ fn apply_variation(v: Variation, p: vec2<f32>) -> vec2<f32> {
             let s = x * x - y * y;
             return p * sqrt(1.0 / (s * s + EPS));
         }
+        case JULIA: {
+            var a = 0.5 * atan2(x, y);
+            if (next_u32(rng) & 1u) == 1u {
+                a += PI;
+            }
+            return sqrt(length(p)) * vec2(cos(a), sin(a));
+        }
+        case WAVES: {
+            let dx2 = 1.0 / (t.pre_c * t.pre_c + FLAM3_EPS);
+            let dy2 = 1.0 / (t.pre_f * t.pre_f + FLAM3_EPS);
+            return vec2(x + t.pre_b * sin(y * dx2), y + t.pre_e * sin(x * dy2));
+        }
+        case POPCORN: {
+            return vec2(x + t.pre_c * sin(tan(3.0 * y)), y + t.pre_f * sin(tan(3.0 * x)));
+        }
+        case RINGS: {
+            // `%` auf f32 rechnet in WGSL wie `fmod` in C (Vorzeichen links).
+            let r = length(p) + EPS;
+            let dx = t.pre_c * t.pre_c + FLAM3_EPS;
+            let nr = (r + dx) % (2.0 * dx) - dx + r * (1.0 - dx);
+            return (nr / r) * vec2(y, x);
+        }
+        case FAN: {
+            let dx = PI * (t.pre_c * t.pre_c + FLAM3_EPS);
+            let half = 0.5 * dx;
+            var a = atan2(x, y);
+            a += select(half, -half, (a + t.pre_f) % dx > half);
+            return length(p) * vec2(cos(a), sin(a));
+        }
+        case NOISE: {
+            let a = 2.0 * PI * next_f32(rng);
+            return next_f32(rng) * vec2(x * cos(a), y * sin(a));
+        }
+        case BLUR: {
+            let a = 2.0 * PI * next_f32(rng);
+            return next_f32(rng) * vec2(cos(a), sin(a));
+        }
+        case GAUSSIAN_BLUR: {
+            let a = 2.0 * PI * next_f32(rng);
+            let r = next_f32(rng) + next_f32(rng) + next_f32(rng) + next_f32(rng) - 2.0;
+            return r * vec2(cos(a), sin(a));
+        }
+        case SQUARE: {
+            let sx = next_f32(rng) - 0.5;
+            return vec2(sx, next_f32(rng) - 0.5);
+        }
         default: {
             // LINEAR
             return p;
@@ -298,7 +406,7 @@ fn apply_variation(v: Variation, p: vec2<f32>) -> vec2<f32> {
     }
 }
 
-fn apply_xform(t: XForm, p: vec2<f32>) -> vec2<f32> {
+fn apply_xform(t: XForm, p: vec2<f32>, rng: ptr<function, vec4<u32>>) -> vec2<f32> {
     let q = vec2(
         t.pre_a * p.x + t.pre_b * p.y + t.pre_c,
         t.pre_d * p.x + t.pre_e * p.y + t.pre_f,
@@ -306,7 +414,7 @@ fn apply_xform(t: XForm, p: vec2<f32>) -> vec2<f32> {
     var sum = vec2(0.0);
     for (var i = 0u; i < t.var_count; i++) {
         let v = variations[t.var_start + i];
-        sum += apply_variation(v, q) * v.weight;
+        sum += apply_variation(v, q, t, rng);
     }
     if t.has_post == 1u {
         return vec2(
@@ -430,7 +538,7 @@ fn chaos(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var k = 0u; k < START_FUSE; k++) {
             let i = pick(st.last, &rng);
             let t = xforms[i];
-            st.pos = apply_xform(t, st.pos);
+            st.pos = apply_xform(t, st.pos, &rng);
             st.color = mix(st.color, t.color, t.color_speed);
             st.last = i;
             if is_bad(st.pos) {
@@ -447,7 +555,7 @@ fn chaos(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var it = 0u; it < iterations; it++) {
         let i = pick(st.last, &rng);
         let t = xforms[i];
-        st.pos = apply_xform(t, st.pos);
+        st.pos = apply_xform(t, st.pos, &rng);
         st.color = mix(st.color, t.color, t.color_speed);
         st.last = i;
 
@@ -472,7 +580,7 @@ fn chaos(@builtin(global_invocation_id) id: vec3<u32>) {
         var opacity = t.opacity;
         if params.has_final == 1u {
             let f = xforms[params.xform_count];
-            p = apply_xform(f, p);
+            p = apply_xform(f, p, &rng);
             color = mix(color, f.color, f.color_speed);
             opacity *= f.opacity;
         }

@@ -221,13 +221,15 @@ pub fn sample_points(scene: &Scene, count: usize, seed: u64) -> Vec<Point> {
             break;
         }
         let i = plan.selector.pick(state.last, &mut rng);
-        state.p = plan.transform(i).apply(state.p);
+        state.p = plan.transform(i).apply(state.p, &mut rng);
         state.last = Some(i);
         if !state.p.is_finite() || state.p.norm_sqr() > ESCAPE_RADIUS_SQR {
             state = plan.fresh_state(&mut rng);
             continue;
         }
-        let p = plan.final_transform.map_or(state.p, |f| f.apply(state.p));
+        let p = plan
+            .final_transform
+            .map_or(state.p, |f| f.apply(state.p, &mut rng));
         if p.is_finite() {
             points.push(p);
         }
@@ -411,7 +413,7 @@ impl<'a> Plan<'a> {
         for _ in 0..iterations {
             let i = self.selector.pick(state.last, rng);
             let t = self.transform(i);
-            state.p = t.apply(state.p);
+            state.p = t.apply(state.p, rng);
             state.color = mix(state.color, t.color, t.color_speed);
             state.last = Some(i);
 
@@ -427,7 +429,7 @@ impl<'a> Plan<'a> {
             // Der Final Transform wirkt nur auf die Ausgabe, nicht auf die Kette.
             let (p, color, opacity) = match self.final_transform {
                 Some(f) => (
-                    f.apply(state.p),
+                    f.apply(state.p, rng),
                     mix(state.color, f.color, f.color_speed),
                     t.opacity * f.opacity,
                 ),
@@ -457,7 +459,7 @@ impl<'a> Plan<'a> {
         for _ in 0..FUSE {
             let i = self.selector.pick(s.last, rng);
             let t = self.transform(i);
-            s.p = t.apply(s.p);
+            s.p = t.apply(s.p, rng);
             s.color = mix(s.color, t.color, t.color_speed);
             s.last = Some(i);
             if !s.p.is_finite() || s.p.norm_sqr() > ESCAPE_RADIUS_SQR {

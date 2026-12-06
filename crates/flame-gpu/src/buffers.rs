@@ -120,6 +120,20 @@ pub fn kind_index(v: Variation) -> u32 {
         Variation::Cylinder => 20,
         Variation::Tangent => 21,
         Variation::Cross => 22,
+        Variation::Julia => 23,
+        Variation::Waves => 24,
+        Variation::Popcorn => 25,
+        Variation::Rings => 26,
+        Variation::Fan => 27,
+        Variation::Noise => 28,
+        Variation::Blur => 29,
+        Variation::GaussianBlur => 30,
+        Variation::Arch => 31,
+        Variation::Square => 32,
+        Variation::Rays => 33,
+        Variation::Blade => 34,
+        Variation::Secant2 => 35,
+        Variation::Twintrian => 36,
     }
 }
 
