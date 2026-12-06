@@ -67,6 +67,12 @@ Kurzfassung des Konzepts vom 4.12.2026.
   `buffers.rs` verbindet beide über eine Nummer.
 - Formeln wie flam3 `variations.c`, auch die Eigenheiten: θ = atan2(x, y),
   `fisheye` vertauscht x und y.
+- `Variation::apply` bekommt außer dem Punkt das Gewicht, die affine
+  Abbildung der Transformation (`waves`, `popcorn`, `rings`, `fan` lesen
+  daraus c, f usw.) und den Zufallsgenerator der Kette (`julia`, `blur`,
+  `noise`, …). Ergebnis ist der fertig gewichtete Beitrag, weil arch, rays,
+  blade, secant2 und twintrian das Gewicht wie in flam3 in der Formel
+  benutzen.
 - Test `values_match_flam3`: Werte für einen Punkt, unabhängig in Python
   nachgerechnet. Test `every_variation_matches_the_cpu`: jede Variation in
   einer kleinen Szene auf GPU und CPU, Vergleich wie bei den Referenzbildern.

@@ -2,8 +2,13 @@
 //!
 //! Formeln und Namen folgen „The Fractal Flame Algorithm“ (Draves, Reckase)
 //! und flam3 (`variations.c`), damit importierte .flame-Dateien gleich
-//! aussehen. Hier stehen die Variationen ohne eigene Parameter und ohne
-//! Zufall; die Nummer im Kommentar ist die aus flam3.
+//! aussehen. Die Nummer im Kommentar ist die aus flam3.
+//!
+//! Neben dem Punkt bekommt eine Variation drei weitere Eingaben, siehe
+//! [`Variation::apply`]: ihr Gewicht, die affine Abbildung ihrer
+//! Transformation (einige wie `waves` lesen daraus Werte) und einen
+//! Zufallsgenerator (für `julia`, `blur` und andere). Variationen mit eigenen
+//! Parametern (z. B. `blob`, `julian`) fehlen noch.
 //!
 //! Viele Formeln benutzen dieselben Größen, wie in flam3 vorab berechnet:
 //!
@@ -18,9 +23,16 @@ use std::f64::consts::PI;
 use serde::{Deserialize, Serialize};
 
 use crate::Point;
+use crate::affine::Affine;
+use crate::rng::Rng;
 
 /// Kleinster Wert für r², um Division durch null zu vermeiden.
 const EPS: f64 = 1e-12;
+
+/// Das EPS aus flam3. Wo es in eine Formel eingeht und nicht nur eine
+/// Division schützt (z. B. `rings`: Ringbreite c² + EPS), nehmen wir genau
+/// diesen Wert.
+const FLAM3_EPS: f64 = 1e-10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +60,20 @@ pub enum Variation {
     Cylinder,
     Tangent,
     Cross,
+    Julia,
+    Waves,
+    Popcorn,
+    Rings,
+    Fan,
+    Noise,
+    Blur,
+    GaussianBlur,
+    Arch,
+    Square,
+    Rays,
+    Blade,
+    Secant2,
+    Twintrian,
 }
 
 impl Variation {
@@ -77,11 +103,25 @@ impl Variation {
             Self::Cylinder => "cylinder",
             Self::Tangent => "tangent",
             Self::Cross => "cross",
+            Self::Julia => "julia",
+            Self::Waves => "waves",
+            Self::Popcorn => "popcorn",
+            Self::Rings => "rings",
+            Self::Fan => "fan",
+            Self::Noise => "noise",
+            Self::Blur => "blur",
+            Self::GaussianBlur => "gaussian_blur",
+            Self::Arch => "arch",
+            Self::Square => "square",
+            Self::Rays => "rays",
+            Self::Blade => "blade",
+            Self::Secant2 => "secant2",
+            Self::Twintrian => "twintrian",
         }
     }
 
     /// Alle Variationen, die dieser Renderer bereits kann.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 37] = [
         Self::Linear,
         Self::Sinusoidal,
         Self::Spherical,
@@ -105,6 +145,20 @@ impl Variation {
         Self::Cylinder,
         Self::Tangent,
         Self::Cross,
+        Self::Julia,
+        Self::Waves,
+        Self::Popcorn,
+        Self::Rings,
+        Self::Fan,
+        Self::Noise,
+        Self::Blur,
+        Self::GaussianBlur,
+        Self::Arch,
+        Self::Square,
+        Self::Rays,
+        Self::Blade,
+        Self::Secant2,
+        Self::Twintrian,
     ];
 
     /// Sucht eine unterstützte Variation über ihren flam3-Namen.
@@ -112,9 +166,24 @@ impl Variation {
         Self::ALL.into_iter().find(|v| v.name() == name)
     }
 
-    pub fn apply(self, p: Point) -> Point {
+    /// Wendet die Variation auf `p` an und liefert ihren Beitrag, schon mit
+    /// `weight` multipliziert.
+    ///
+    /// - `pre`: die affine Abbildung der Transformation, aus der `p` gerade
+    ///   kommt. `waves`, `popcorn`, `rings` und `fan` lesen daraus ihre
+    ///   Stärke, so wie in flam3.
+    /// - `rng`: Zufall für Variationen wie `julia` oder `blur`. `&mut`, weil
+    ///   jede gezogene Zahl den Zustand des Generators weiterschiebt.
+    ///
+    /// Fast alle Variationen werden einfach mit dem Gewicht multipliziert.
+    /// Ein paar ältere aus Apophysis (arch, rays, blade, secant2,
+    /// twintrian) benutzen das Gewicht aber auch *in* der Formel; die geben
+    /// ihr Ergebnis mit `return` direkt zurück, statt in die Multiplikation
+    /// am Ende zu laufen.
+    pub fn apply(self, p: Point, weight: f64, pre: &Affine, rng: &mut Rng) -> Point {
         let (x, y) = (p.x, p.y);
-        match self {
+        let w = weight;
+        let unweighted = match self {
             Self::Linear => p,
             Self::Sinusoidal => Point::new(x.sin(), y.sin()),
             Self::Spherical => p * (1.0 / (p.norm_sqr() + EPS)),
@@ -218,7 +287,105 @@ impl Variation {
                 let s = x * x - y * y;
                 p * (1.0 / (s * s + EPS)).sqrt()
             }
-        }
+            // 13: eine der beiden Quadratwurzeln der komplexen Zahl, per
+            // Zufall gewählt. So entstehen zwei gespiegelte Hälften.
+            Self::Julia => {
+                let mut a = 0.5 * x.atan2(y);
+                if rng.next_u64() & 1 == 1 {
+                    a += PI;
+                }
+                let (s, c) = a.sin_cos();
+                Point::new(c, s) * p.norm().sqrt()
+            }
+            // 15: Wellen. Höhe aus b und e, Wellenlänge aus den
+            // Verschiebungen c und f der affinen Abbildung.
+            Self::Waves => {
+                let dx2 = 1.0 / (pre.c * pre.c + FLAM3_EPS);
+                let dy2 = 1.0 / (pre.f * pre.f + FLAM3_EPS);
+                Point::new(x + pre.b * (y * dx2).sin(), y + pre.e * (x * dy2).sin())
+            }
+            // 17
+            Self::Popcorn => Point::new(
+                x + pre.c * (3.0 * y).tan().sin(),
+                y + pre.f * (3.0 * x).tan().sin(),
+            ),
+            // 21: Ringe der Breite c². `%` auf f64 rechnet wie `fmod` in C:
+            // Das Ergebnis hat das Vorzeichen der linken Seite.
+            Self::Rings => {
+                let r = p.norm() + EPS;
+                let dx = pre.c * pre.c + FLAM3_EPS;
+                let nr = (r + dx) % (2.0 * dx) - dx + r * (1.0 - dx);
+                Point::new(y / r, x / r) * nr
+            }
+            // 22: Fächer. Der Kreis wird in Stücke der Breite π·c² geteilt,
+            // jedes zweite um eine halbe Breite gedreht; f verschiebt die
+            // Einteilung.
+            Self::Fan => {
+                let dx = PI * (pre.c * pre.c + FLAM3_EPS);
+                let half = 0.5 * dx;
+                let mut a = x.atan2(y);
+                a += if (a + pre.f) % dx > half { -half } else { half };
+                let (s, c) = a.sin_cos();
+                Point::new(c, s) * p.norm()
+            }
+            // 31: Punkt zufällig stauchen und verdrehen.
+            Self::Noise => {
+                let (s, c) = (2.0 * PI * rng.next_f64()).sin_cos();
+                let r = rng.next_f64();
+                Point::new(x * c, y * s) * r
+            }
+            // 34: ein zufälliger Punkt in der Einheitskreisscheibe (nicht
+            // gleichmäßig verteilt, zur Mitte hin dichter, wie in flam3).
+            // Hängt gar nicht von p ab.
+            Self::Blur => {
+                let (s, c) = (2.0 * PI * rng.next_f64()).sin_cos();
+                Point::new(c, s) * rng.next_f64()
+            }
+            // 35: Summe von vier Zufallszahlen, eine grobe Glockenkurve.
+            Self::GaussianBlur => {
+                let (s, c) = (2.0 * PI * rng.next_f64()).sin_cos();
+                let r: f64 = (0..4).map(|_| rng.next_f64()).sum::<f64>() - 2.0;
+                Point::new(c, s) * r
+            }
+            // 43: gleichmäßig im Quadrat [-0,5; 0,5]².
+            Self::Square => Point::new(rng.next_f64() - 0.5, rng.next_f64() - 0.5),
+
+            // Ab hier steckt das Gewicht in der Formel (siehe oben).
+            // 41
+            Self::Arch => {
+                let (s, c) = (rng.next_f64() * w * PI).sin_cos();
+                return Point::new(s, s * s / c) * w;
+            }
+            // 44
+            Self::Rays => {
+                let ang = w * rng.next_f64() * PI;
+                let r = w / (p.norm_sqr() + FLAM3_EPS);
+                let tanr = w * ang.tan() * r;
+                return Point::new(x.cos(), y.sin()) * tanr;
+            }
+            // 45
+            Self::Blade => {
+                let (s, c) = (rng.next_f64() * w * p.norm()).sin_cos();
+                return Point::new(c + s, c - s) * (w * x);
+            }
+            // 46
+            Self::Secant2 => {
+                let cr = (w * p.norm()).cos();
+                let icr = 1.0 / cr;
+                let ny = if cr < 0.0 { icr + 1.0 } else { icr - 1.0 };
+                return Point::new(x, ny) * w;
+            }
+            // 47: log10(sin²) wird bei sin = 0 zu -∞; flam3 setzt dann -30.
+            Self::Twintrian => {
+                let (s, c) = (rng.next_f64() * w * p.norm()).sin_cos();
+                let mut diff = (s * s).log10() + c;
+                if !diff.is_finite() {
+                    diff = -30.0;
+                }
+                return Point::new(diff, diff - s * PI) * (w * x);
+            }
+        };
+        unweighted * w
     }
 }
 
@@ -233,6 +400,11 @@ pub struct WeightedVariation {
 mod tests {
     use super::*;
 
+    /// Variation mit Gewicht 1, ohne affine Abbildung, mit festem Zufall.
+    fn at(v: Variation, p: Point) -> Point {
+        v.apply(p, 1.0, &Affine::IDENTITY, &mut Rng::new(1))
+    }
+
     fn close(a: Point, b: Point) -> bool {
         (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9
     }
@@ -240,30 +412,30 @@ mod tests {
     #[test]
     fn linear_is_identity() {
         let p = Point::new(0.25, -0.75);
-        assert_eq!(Variation::Linear.apply(p), p);
+        assert_eq!(at(Variation::Linear, p), p);
     }
 
     #[test]
     fn spherical_inverts_radius() {
-        let q = Variation::Spherical.apply(Point::new(2.0, 0.0));
+        let q = at(Variation::Spherical, Point::new(2.0, 0.0));
         assert!(close(q, Point::new(0.5, 0.0)));
     }
 
     #[test]
     fn spherical_stays_finite_at_origin() {
-        assert!(Variation::Spherical.apply(Point::ORIGIN).is_finite());
+        assert!(at(Variation::Spherical, Point::ORIGIN).is_finite());
     }
 
     #[test]
     fn swirl_keeps_radius() {
         let p = Point::new(0.6, 0.8);
-        let q = Variation::Swirl.apply(p);
+        let q = at(Variation::Swirl, p);
         assert!((q.norm() - p.norm()).abs() < 1e-9);
     }
 
     #[test]
     fn polar_on_positive_y_axis() {
-        let q = Variation::Polar.apply(Point::new(0.0, 2.0));
+        let q = at(Variation::Polar, Point::new(0.0, 2.0));
         assert!(close(q, Point::new(0.0, 1.0)));
     }
 
@@ -291,7 +463,7 @@ mod tests {
             (Variation::Cross, 4.2857143, 5.7142857),
         ];
         for (v, x, y) in cases {
-            let q = v.apply(p);
+            let q = at(v, p);
             assert!(
                 (q.x - x).abs() < 1e-6 && (q.y - y).abs() < 1e-6,
                 "{}: ({}, {}) statt ({x}, {y})",
@@ -302,14 +474,89 @@ mod tests {
         }
     }
 
+    /// Wie oben, für Variationen, die Werte aus der affinen Abbildung lesen
+    /// oder ihr Gewicht in der Formel benutzen. Ebenfalls in Python
+    /// nachgerechnet.
+    #[test]
+    fn values_with_affine_and_weight_match_flam3() {
+        let p = Point::new(0.3, 0.4);
+        let pre = Affine {
+            a: 0.9,
+            b: 0.5,
+            c: 0.3,
+            d: -0.1,
+            e: 0.7,
+            f: -0.3,
+        };
+        let cases = [
+            (Variation::Waves, 1.0, -0.1821586, 0.2666024),
+            (Variation::Popcorn, 1.0, 0.4617484, 0.1143584),
+            (Variation::Rings, 1.0, 0.3320000, 0.2490000),
+            (Variation::Fan, 1.0, 0.3537391, 0.3533676),
+            (Variation::Secant2, 0.8, 0.2400000, 0.0685635),
+            // Großes Gewicht: cos(w·r) < 0, der andere Zweig.
+            (Variation::Secant2, 3.5, 1.0500000, -16.1357781),
+        ];
+        for (v, w, x, y) in cases {
+            let q = v.apply(p, w, &pre, &mut Rng::new(1));
+            assert!(
+                (q.x - x).abs() < 1e-6 && (q.y - y).abs() < 1e-6,
+                "{} (Gewicht {w}): ({}, {}) statt ({x}, {y})",
+                v.name(),
+                q.x,
+                q.y
+            );
+        }
+    }
+
+    /// `julia` liefert eine Quadratwurzel: Zum Quadrat genommen (als
+    /// komplexe Zahl) kommt der Punkt zurück, wegen flam3s Winkel aber mit
+    /// vertauschten Koordinaten. Beide Wurzeln kommen vor.
+    #[test]
+    fn julia_is_a_square_root() {
+        let p = Point::new(0.3, 0.4);
+        let mut rng = Rng::new(7);
+        let mut signs = [false; 2];
+        for _ in 0..100 {
+            let q = Variation::Julia.apply(p, 1.0, &Affine::IDENTITY, &mut rng);
+            let square = Point::new(q.x * q.x - q.y * q.y, 2.0 * q.x * q.y);
+            assert!(close(square, Point::new(p.y, p.x)), "{q:?}");
+            signs[usize::from(q.x > 0.0)] = true;
+        }
+        assert_eq!(signs, [true, true]);
+    }
+
+    /// Zufällige Variationen: Jedes Ergebnis muss in seinem Bereich liegen.
+    #[test]
+    fn random_variations_stay_in_range() {
+        let p = Point::new(0.3, -0.4);
+        let w = 0.7;
+        let mut rng = Rng::new(3);
+        for _ in 0..1000 {
+            let mut run = |v: Variation| v.apply(p, w, &Affine::IDENTITY, &mut rng);
+            assert!(run(Variation::Blur).norm() <= w);
+            assert!(run(Variation::GaussianBlur).norm() <= 2.0 * w);
+            let q = run(Variation::Square);
+            assert!(q.x.abs() <= 0.5 * w && q.y.abs() <= 0.5 * w);
+            let q = run(Variation::Noise);
+            assert!((q.x / p.x).powi(2) + (q.y / p.y).powi(2) <= w * w + 1e-12);
+            assert!(run(Variation::Arch).x.abs() <= w);
+            // blade: (c + s)² + (c - s)² = 2, also |q| = √2 · w · |x|.
+            let q = run(Variation::Blade);
+            assert!((q.norm() - 2f64.sqrt() * w * p.x.abs()).abs() < 1e-12);
+            assert!(run(Variation::Rays).is_finite());
+            assert!(run(Variation::Twintrian).is_finite());
+        }
+    }
+
     #[test]
     fn bent_only_changes_negative_sides() {
         assert_eq!(
-            Variation::Bent.apply(Point::new(1.0, 1.0)),
+            at(Variation::Bent, Point::new(1.0, 1.0)),
             Point::new(1.0, 1.0)
         );
         assert_eq!(
-            Variation::Bent.apply(Point::new(-1.0, -1.0)),
+            at(Variation::Bent, Point::new(-1.0, -1.0)),
             Point::new(-2.0, -0.5)
         );
     }
@@ -318,7 +565,7 @@ mod tests {
     fn all_stay_finite_near_the_origin() {
         // Kleine, aber nicht exakt null: dort teilen viele Formeln durch r.
         for v in Variation::ALL {
-            let q = v.apply(Point::new(1e-9, -1e-9));
+            let q = at(v, Point::new(1e-9, -1e-9));
             assert!(q.is_finite(), "{}: {q:?}", v.name());
         }
     }
@@ -336,5 +583,9 @@ mod tests {
             assert_eq!(Variation::from_name(v.name()), Some(v));
         }
         assert_eq!(Variation::from_name("julian"), None);
+        assert_eq!(
+            Variation::from_name("gaussian_blur"),
+            Some(Variation::GaussianBlur)
+        );
     }
 }

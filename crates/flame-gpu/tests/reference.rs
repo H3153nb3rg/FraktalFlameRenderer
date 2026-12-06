@@ -369,7 +369,11 @@ fn every_variation_matches_the_cpu() {
                 b: -0.5 * s,
                 d: 0.5 * s,
                 e: 0.5 * c,
-                ..t.pre
+                // Keine Verschiebung 0: `waves` teilt durch c² und f². Bei
+                // 0 wird daraus sin(y · 10¹⁰), reines Rauschen, und f32 und
+                // f64 liefern völlig verschiedene Werte.
+                c: t.pre.c + 0.2,
+                f: t.pre.f + 0.3,
             };
             t.variations = vec![
                 WeightedVariation {
