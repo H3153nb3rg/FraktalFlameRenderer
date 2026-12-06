@@ -9,7 +9,11 @@ repository.workspace = true
 
 [dependencies]
 flame-core.workspace = true
-wgpu.workspace = true
+# `static-dxc`: Unter Windows (DirectX 12) übersetzt sonst der alte
+# Shader-Compiler FXC unseren großen Shader, und das dauert mit 99
+# Variationen viele Minuten. Mit dem Feature ist der neue DXC fest
+# eingebaut; auf anderen Systemen ändert es nichts.
+wgpu = { workspace = true, features = ["static-dxc"] }
 pollster.workspace = true
 bytemuck.workspace = true
 
