@@ -173,6 +173,15 @@ das Rauschen weniger flimmert.
 
 ![Ausschnitt einer Animation: Drehung, Übergang, Drehung](docs/animation.jpg)
 
+**Bewegungsunschärfe:** `--motion-blur 8` rendert pro Bild acht Zeitpunkte
+in dasselbe Histogramm, wie eine Kamera mit offenem Verschluss. Schnelle
+Teile verschmieren, die Bewegung wirkt im Video flüssiger. Das kostet keine
+Zeit, die Iterationen werden nur auf die Zeitpunkte verteilt. `--shutter`
+(Standard 0,5) ist die Verschlusszeit als Anteil eines Bildes. Bei sehr
+schneller Bewegung sieht man einzelne Kopien; dann helfen mehr Zeitpunkte.
+
+![Links ohne, rechts mit Bewegungsunschärfe (12 Zeitpunkte, Verschluss 1)](docs/bewegungsunschaerfe.jpg)
+
 ### Referenzbilder
 
 `cargo test` rendert die Szenen in `crates/flame-core/tests/reference.rs`
@@ -202,7 +211,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 3. Editor mit egui
 4. Druck: 360/720 ppi, 16-Bit-TIFF mit ICC-Profil, Checkpoints (fertig)
 5. Ausbau der Variationen (Portierung aus Fractorium und flam3); 47 sind da, darunter die ersten mit eigenen Parametern; als Nächstes weitere aus flam3 (super_shape, disc2, flower, …)
-6. Animation und MP4-Export: Überblenden und Drehen als Bildfolge ist da, ebenso Videos direkt über ffmpeg; als Nächstes Bewegungsunschärfe und eine Zeitleiste im Editor
+6. Animation und MP4-Export: Überblenden und Drehen als Bildfolge ist da, ebenso Videos direkt über ffmpeg und Bewegungsunschärfe; als Nächstes eine Zeitleiste im Editor
 
 ## Lizenz
 

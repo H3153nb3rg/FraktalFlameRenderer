@@ -54,20 +54,40 @@ impl Sequence {
     }
 
     /// Die Szene für Bild Nummer `frame` (ab 0).
+    pub fn frame(&self, keys: &[Scene], frame: u32) -> Scene {
+        self.scene_at(keys, f64::from(frame))
+    }
+
+    /// Die Szene zu einem beliebigen Zeitpunkt, gemessen in Bildern: 2,5
+    /// liegt genau zwischen Bild 2 und Bild 3. Gebraucht wird das für die
+    /// Bewegungsunschärfe ([`MotionBlur`]), die auch Zeitpunkte zwischen
+    /// den Bildern rendert.
     ///
     /// Reihenfolge: Drehung von Schlüsselbild 0, Übergang 0 → 1, Drehung
     /// von 1, Übergang 1 → 2 … Eine Drehung endet kurz vor 360°, der
     /// Übergang beginnt genau beim Schlüsselbild; so kommt kein Bild doppelt
     /// vor.
-    pub fn frame(&self, keys: &[Scene], frame: u32) -> Scene {
+    ///
+    /// Zeitpunkte außerhalb der Animation: Bei einer Endlosschleife
+    /// (`closed`) geht es von vorn weiter, sonst bleibt sie am Anfang
+    /// bzw. am Ende stehen.
+    pub fn scene_at(&self, keys: &[Scene], time: f64) -> Scene {
         assert!(!keys.is_empty(), "eine Animation braucht Schlüsselbilder");
-        let mut f = frame;
+        let total = f64::from(self.frame_count(keys.len()));
+        let mut f = if self.closed && total > 0.0 {
+            // `rem_euclid` ist der Rest, der auch bei negativen Zahlen in
+            // [0, total) liegt: −0,25 wird zu total − 0,25.
+            time.rem_euclid(total)
+        } else {
+            time.clamp(0.0, total)
+        };
+        let loop_frames = f64::from(self.loop_frames);
+        let transition_frames = f64::from(self.transition_frames);
         for (i, key) in keys.iter().enumerate() {
-            if f < self.loop_frames {
-                let angle = 2.0 * PI * f64::from(f) / f64::from(self.loop_frames);
-                return rotated(key, angle);
+            if f < loop_frames {
+                return rotated(key, 2.0 * PI * f / loop_frames);
             }
-            f -= self.loop_frames;
+            f -= loop_frames;
             let next = if i + 1 < keys.len() {
                 Some(&keys[i + 1])
             } else if self.closed && keys.len() > 1 {
@@ -76,16 +96,79 @@ impl Sequence {
                 None
             };
             if let Some(next) = next {
-                if f < self.transition_frames {
-                    let t = f64::from(f) / f64::from(self.transition_frames);
-                    return interpolate(key, next, smooth(t));
+                if f < transition_frames {
+                    return interpolate(key, next, smooth(f / transition_frames));
                 }
-                f -= self.transition_frames;
+                f -= transition_frames;
             }
         }
         // Nur das zusätzliche letzte Bild (siehe `frame_count`) oder ein
-        // Bild hinter dem Ende.
+        // Zeitpunkt am Ende.
         keys[keys.len() - 1].clone()
+    }
+
+    /// Die Szenen, die zusammen ein Bild mit Bewegungsunschärfe ergeben.
+    ///
+    /// Alle bekommen Filter und Tone Mapping des Bildes selbst: Ein
+    /// Verschluss sammelt nur Licht über die Zeit, er ändert nicht, wie das
+    /// Bild entwickelt wird. Außerdem müssen so alle Teile dasselbe
+    /// Histogramm benutzen können (der Filter bestimmt dessen Rand).
+    pub fn blurred(&self, keys: &[Scene], frame: u32, blur: MotionBlur) -> Vec<Scene> {
+        let center = self.frame(keys, frame);
+        blur.times(frame)
+            .into_iter()
+            .map(|time| Scene {
+                filter: center.filter,
+                tone_map: center.tone_map,
+                ..self.scene_at(keys, time)
+            })
+            .collect()
+    }
+}
+
+/// Bewegungsunschärfe wie bei einer Kamera mit offenem Verschluss.
+///
+/// Statt eines einzigen Zeitpunkts pro Bild werden mehrere Zeitpunkte rund
+/// um das Bild gerendert und in *dasselbe* Histogramm gezählt. Teile, die
+/// sich schnell bewegen, verschmieren dabei zu Schlieren, ruhige bleiben
+/// scharf. Im Video wirkt die Bewegung dadurch flüssiger und weniger
+/// ruckelig, wie bei einem echten Film.
+///
+/// Es kostet keine zusätzliche Rechenzeit: Die Iterationen eines Bildes
+/// werden nur auf die Zeitpunkte aufgeteilt (siehe
+/// [`crate::render::render_blurred`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionBlur {
+    /// Zahl der Zeitpunkte pro Bild; 1 = keine Unschärfe.
+    pub samples: u32,
+    /// Wie lange der Verschluss offen ist, als Anteil eines Bildes. 0,5
+    /// entspricht dem „180°-Verschluss“ beim Film, 1 verschmiert über die
+    /// ganze Zeit bis zum nächsten Bild.
+    pub shutter: f64,
+}
+
+impl Default for MotionBlur {
+    fn default() -> Self {
+        Self {
+            samples: 1,
+            shutter: 0.5,
+        }
+    }
+}
+
+impl MotionBlur {
+    /// Die Zeitpunkte für Bild `frame`, gleichmäßig verteilt über die
+    /// Verschlusszeit und mittig um das Bild herum. Jeder Zeitpunkt steht
+    /// für die Mitte seines Abschnitts; bei einem einzigen Zeitpunkt ist es
+    /// genau das Bild.
+    pub fn times(&self, frame: u32) -> Vec<f64> {
+        let n = self.samples.max(1);
+        (0..n)
+            .map(|k| {
+                let offset = (f64::from(k) + 0.5) / f64::from(n) - 0.5;
+                f64::from(frame) + self.shutter * offset
+            })
+            .collect()
     }
 }
 
@@ -634,6 +717,74 @@ mod tests {
         for f in 0..seq.frame_count(keys.len()) {
             seq.frame(&keys, f).validate().unwrap();
         }
+    }
+
+    #[test]
+    fn time_between_frames() {
+        let keys = [sierpinski(), spiral()];
+        let seq = Sequence {
+            loop_frames: 4,
+            transition_frames: 4,
+            closed: true,
+        };
+        // Ganze Zahlen sind die Bilder selbst.
+        same_look(&seq.scene_at(&keys, 3.0), &seq.frame(&keys, 3));
+        // In der Drehung: halbes Bild = halber Winkel (90° pro Bild).
+        same_look(
+            &seq.scene_at(&keys, 1.5),
+            &rotated(&keys[0], 1.5 * PI / 2.0),
+        );
+        // Endlosschleife: vor dem Anfang geht es am Ende weiter.
+        same_look(&seq.scene_at(&keys, -0.5), &seq.scene_at(&keys, 15.5));
+        same_look(&seq.scene_at(&keys, 16.0), &seq.frame(&keys, 0));
+
+        // Ohne Schleife bleibt die Zeit am Anfang stehen.
+        let open = Sequence {
+            closed: false,
+            ..seq
+        };
+        same_look(&open.scene_at(&keys, -0.5), &keys[0]);
+    }
+
+    #[test]
+    fn blur_times_are_centred_on_the_frame() {
+        assert_eq!(MotionBlur::default().times(7), vec![7.0]);
+        let blur = MotionBlur {
+            samples: 4,
+            shutter: 0.5,
+        };
+        let times = blur.times(7);
+        assert_eq!(times.len(), 4);
+        // Gleiche Abstände, Mitte genau beim Bild, Spanne kürzer als der
+        // Verschluss (jeder Zeitpunkt steht für die Mitte seines Abschnitts).
+        assert!(close(times.iter().sum::<f64>() / 4.0, 7.0));
+        assert!(close(times[1] - times[0], 0.125));
+        assert!(close(times[3] - times[0], 0.375));
+    }
+
+    #[test]
+    fn blurred_scenes_share_filter_and_tone_map() {
+        let mut keys = [sierpinski(), spiral()];
+        keys[1].tone_map.brightness *= 3.0;
+        keys[1].filter.spatial_radius *= 2.0;
+        let seq = Sequence {
+            loop_frames: 0,
+            transition_frames: 2,
+            closed: false,
+        };
+        let blur = MotionBlur {
+            samples: 5,
+            shutter: 1.0,
+        };
+        let center = seq.frame(&keys, 1);
+        let samples = seq.blurred(&keys, 1, blur);
+        assert_eq!(samples.len(), 5);
+        for s in &samples {
+            assert_eq!(s.filter, center.filter);
+            assert_eq!(s.tone_map, center.tone_map);
+        }
+        // Die Bewegung selbst ist aber verschieden.
+        assert_ne!(samples[0].transforms, samples[4].transforms);
     }
 
     #[test]

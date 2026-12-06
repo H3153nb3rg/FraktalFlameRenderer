@@ -197,6 +197,61 @@ pub fn render_with_progress(
     }
 }
 
+/// Rendert ein Bild aus mehreren Szenen in *ein* Histogramm, z. B. die
+/// Zeitpunkte einer Bewegungsunschärfe
+/// ([`crate::animation::Sequence::blurred`]).
+///
+/// Die Iterationen des Bildes werden gleichmäßig auf die Szenen verteilt:
+/// Szene k rechnet den k-ten Abschnitt. Zusammen sind es genau so viele wie
+/// bei [`render`], das Bild wird also nicht heller und dauert nicht länger.
+/// Weil jeder Abschnitt über [`segment_seed`] eigene Zufallszahlen hat,
+/// zählt kein Punkt doppelt.
+///
+/// Alle Szenen müssen dasselbe Histogramm ergeben, also denselben Filter
+/// haben. Getönt wird danach mit der Szene des Bildes selbst.
+pub fn render_blurred(
+    scenes: &[Scene],
+    settings: &RenderSettings,
+    progress: &dyn Progress,
+) -> RenderOutput {
+    assert!(!scenes.is_empty(), "mindestens eine Szene");
+    let geometry = Geometry::new(&scenes[0], settings);
+    let total = settings.total_iterations();
+    let n = scenes.len() as u64;
+    let (hw, hh) = geometry.histogram_size();
+    let mut out = RenderOutput {
+        histogram: Histogram::new(hw, hh),
+        geometry,
+        iterations: 0,
+        restarts: 0,
+        workers: 0,
+    };
+    // `enumerate` liefert zu jedem Element seine Nummer k.
+    for (k, scene) in scenes.iter().enumerate() {
+        assert_eq!(
+            Geometry::new(scene, settings),
+            geometry,
+            "alle Szenen brauchen denselben Filter"
+        );
+        let k = k as u64;
+        let part = render_part(
+            scene,
+            settings,
+            total * k / n,
+            total * (k + 1) / n,
+            progress,
+        );
+        out.histogram.add(&part.histogram);
+        out.iterations += part.iterations;
+        out.restarts += part.restarts;
+        out.workers = out.workers.max(part.workers);
+        if progress.cancelled() {
+            break;
+        }
+    }
+    out
+}
+
 /// Punkte des Attraktors in Weltkoordinaten (nach dem Final Transform),
 /// ohne Kamera und Histogramm. Dient z. B. dazu, die Kamera auf ein neu
 /// erzeugtes Fraktal auszurichten ([`crate::genome`]).
@@ -657,6 +712,23 @@ mod tests {
             quality: 20.0,
             ..RenderSettings::default()
         }
+    }
+
+    #[test]
+    fn blur_splits_the_iterations() {
+        let scene = sierpinski();
+        let settings = small();
+        // Eine einzige Szene: genau dasselbe wie ein normaler Render.
+        let plain = render(&scene, &settings);
+        let once = render_blurred(std::slice::from_ref(&scene), &settings, &());
+        assert_eq!(once.histogram, plain.histogram);
+
+        // Drei Szenen: zusammen genau so viele Iterationen, alle im Bild.
+        let moved = crate::animation::rotated(&scene, 0.3);
+        let three = render_blurred(&[scene.clone(), moved.clone(), scene], &settings, &());
+        assert_eq!(three.iterations, settings.total_iterations());
+        assert_eq!(three.histogram.total_hits() as u64, three.iterations);
+        assert_ne!(three.histogram, plain.histogram);
     }
 
     #[test]
