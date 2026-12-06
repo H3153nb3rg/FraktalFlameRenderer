@@ -320,18 +320,25 @@ mod tests {
         for _ in 0..30 {
             round(&mut p, Variation::Julian, Variation::Linear);
         }
+        // Bei 68 Variationen kommt julian auch mit Vorliebe nicht in jeder
+        // Szene vor; erst über viele Szenen zeigt sich der Unterschied sicher.
+        // Deshalb hier `random_scene` direkt, ohne die Probe-Renders von
+        // `best_of`, die `random_biased` noch obendrauf macht.
         let count = |bias: &Bias| {
             let mut rng = Rng::new(7);
-            (0..12)
+            (0..200)
                 .filter(|_| {
-                    let s = super::super::random_biased(&mut rng, None, bias);
+                    let s = super::super::random_scene(&mut rng, bias);
                     features(&s).contains(&Variation::Julian)
                 })
                 .count()
         };
         let neutral = count(&Bias::NEUTRAL);
         let learned = count(&p.bias());
-        assert!(learned > neutral, "gelernt {learned}, neutral {neutral}");
+        assert!(
+            learned > 2 * neutral,
+            "gelernt {learned}, neutral {neutral}"
+        );
     }
 
     #[test]
