@@ -1,7 +1,7 @@
 //! Editor des Fraktal-Flame-Renderers (egui).
 //!
 //! ```text
-//! flame-app [datei]      optional eine Szene (.json) oder .flame-Datei öffnen
+//! flame-app [datei]      optional eine Szene (.json), .flame-Datei oder Animation öffnen
 //! ```
 //!
 //! Aufbau:
@@ -10,6 +10,7 @@
 //! - [`history`]: Rückgängig und Wiederholen,
 //! - [`export`]: „Bild rendern …“ in voller Größe im Hintergrund,
 //! - [`preview`]: rendert im Hintergrund, grob zuerst, dann immer feiner,
+//! - [`timeline`]: Schlüsselbilder, Abspielen und Video der Animation,
 //! - [`view`]: Kamera verschieben und zoomen (reine Mathematik).
 //!
 //! Die Oberfläche benutzt eframe mit OpenGL (`glow`), der Renderer wgpu. Beide
@@ -21,6 +22,7 @@ mod history;
 mod palette_editor;
 mod panels;
 mod preview;
+mod timeline;
 mod variants;
 mod view;
 

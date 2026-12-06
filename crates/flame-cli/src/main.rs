@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 use flame_core::Scene;
-use flame_core::animation::{MotionBlur, Sequence};
+use flame_core::animation::{Animation, MotionBlur, Sequence};
 use flame_core::checkpoint::Checkpoint;
 use flame_core::export::{Format, save_image};
 use flame_core::genome;
@@ -83,15 +83,17 @@ enum Command {
 struct AnimateArgs {
     /// Schlüsselbilder: Szenen (.json) oder flam3-Dateien. Enthält eine
     /// flam3-Datei mehrere Flames, werden alle der Reihe nach verwendet.
+    /// Auch eine im Editor gespeicherte Animation (.json) geht; deren
+    /// Einstellungen gelten dann, soweit unten nichts anderes angegeben ist.
     #[arg(required = true)]
     files: Vec<PathBuf>,
     /// Videodatei (.mp4, .mkv oder .mov, braucht ffmpeg) oder ein Ordner
     /// für die einzelnen Bilder (bild_00000.png, bild_00001.png, …).
     #[arg(short, long)]
     output: PathBuf,
-    /// Bilder pro Sekunde (nur für Videos).
-    #[arg(long, default_value_t = 30.0)]
-    fps: f64,
+    /// Bilder pro Sekunde (nur für Videos) [Standard: 30].
+    #[arg(long)]
+    fps: Option<f64>,
     /// Qualität für .mp4/.mkv: kleiner ist besser und größer, 18 sieht aus
     /// wie das Original.
     #[arg(long, default_value_t = 18)]
@@ -99,12 +101,13 @@ struct AnimateArgs {
     /// Dateiformat der Einzelbilder: png oder tif.
     #[arg(long, default_value = "png")]
     format: String,
-    /// Bilder für eine volle Drehung je Schlüsselbild (0 = nicht drehen).
-    #[arg(long, default_value_t = 120)]
-    loop_frames: u32,
-    /// Bilder für den Übergang zum nächsten Schlüsselbild.
-    #[arg(long, default_value_t = 60)]
-    transition_frames: u32,
+    /// Bilder für eine volle Drehung je Schlüsselbild (0 = nicht drehen)
+    /// [Standard: 120].
+    #[arg(long)]
+    loop_frames: Option<u32>,
+    /// Bilder für den Übergang zum nächsten Schlüsselbild [Standard: 60].
+    #[arg(long)]
+    transition_frames: Option<u32>,
     /// Am Ende zurück zum ersten Schlüsselbild (Endlosschleife).
     #[arg(long)]
     closed: bool,
@@ -137,13 +140,13 @@ struct AnimateArgs {
     skip_existing: bool,
     /// Bewegungsunschärfe: so viele Zeitpunkte pro Bild (1 = aus). Kostet
     /// keine Zeit, die Iterationen werden nur aufgeteilt; ab etwa 8 wirkt
-    /// die Bewegung flüssig.
-    #[arg(long, default_value_t = 1)]
-    motion_blur: u32,
+    /// die Bewegung flüssig [Standard: 1].
+    #[arg(long)]
+    motion_blur: Option<u32>,
     /// Verschlusszeit für die Bewegungsunschärfe als Anteil eines Bildes
-    /// (0,5 wie beim Film, 1 = bis zum nächsten Bild).
-    #[arg(long, default_value_t = 0.5)]
-    shutter: f64,
+    /// (0,5 wie beim Film, 1 = bis zum nächsten Bild) [Standard: 0,5].
+    #[arg(long)]
+    shutter: Option<f64>,
     /// Auf der Grafikkarte rendern (wgpu) statt auf der CPU.
     #[arg(long)]
     gpu: bool,
@@ -260,6 +263,30 @@ struct Loaded {
 }
 
 /// Lädt alle Szenen einer Datei (JSON enthält genau eine).
+/// Eine im Editor gespeicherte Animation, falls `path` eine ist; `None` bei
+/// allem anderen (Szene, flam3-Datei). Erkannt am Feld `keys`.
+fn load_animation(path: &Path) -> Option<Result<Animation, String>> {
+    let is_json = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    if !is_json {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    // Erst nur nachsehen, ob es `keys` gibt; `serde_json::Value` ist JSON
+    // ohne festen Aufbau.
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value.get("keys")?;
+    let animation = serde_json::from_value::<Animation>(value)
+        .map_err(|e| format!("{}: {e}", path.display()))
+        .and_then(|a| {
+            a.validate()
+                .map(|()| a)
+                .map_err(|e| format!("{}: {e}", path.display()))
+        });
+    Some(animation)
+}
+
 fn load(path: &Path) -> Result<Vec<Loaded>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let is_flam3 = path
@@ -351,29 +378,43 @@ fn animate_command(args: &AnimateArgs) -> Result<(), String> {
         "tif" | "tiff" => "tif",
         other => return Err(format!("--format {other}: bitte png oder tif")),
     };
-    // Alle Flames aller Dateien, in Reihenfolge. `flat_map` hängt die Listen
-    // aneinander; `collect` in ein `Result` bricht beim ersten Fehler ab.
-    let keys: Vec<Scene> = args
-        .files
-        .iter()
-        .map(|path| load(path))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .map(|l| l.scene)
-        .collect();
+    // Alle Schlüsselbilder aller Dateien, in Reihenfolge. Die erste
+    // gespeicherte Animation liefert die Einstellungen, sonst die Standardwerte.
+    let mut keys: Vec<Scene> = Vec::new();
+    let mut base: Option<Animation> = None;
+    for path in &args.files {
+        match load_animation(path) {
+            Some(animation) => {
+                let animation = animation?;
+                keys.extend(animation.keys.iter().cloned());
+                // `get_or_insert` setzt nur, wenn noch nichts drin ist.
+                base.get_or_insert(animation);
+            }
+            None => keys.extend(load(path)?.into_iter().map(|l| l.scene)),
+        }
+    }
+    let base = base.unwrap_or(Animation {
+        closed: false,
+        ..Animation::default()
+    });
+    // Angaben auf der Kommandozeile gewinnen. `Option::unwrap_or` nimmt den
+    // Wert aus der Animation, wenn die Option fehlt.
     let sequence = Sequence {
-        loop_frames: args.loop_frames,
-        transition_frames: args.transition_frames,
-        closed: args.closed,
+        loop_frames: args.loop_frames.unwrap_or(base.loop_frames),
+        transition_frames: args.transition_frames.unwrap_or(base.transition_frames),
+        closed: args.closed || base.closed,
     };
-    if args.motion_blur == 0 || !(0.0..=1.0).contains(&args.shutter) {
+    let fps = args.fps.unwrap_or(base.fps);
+    let blur = MotionBlur {
+        samples: args.motion_blur.unwrap_or(base.motion_blur),
+        shutter: args.shutter.unwrap_or(base.shutter),
+    };
+    if blur.samples == 0 || !(0.0..=1.0).contains(&blur.shutter) {
         return Err("--motion-blur muss mindestens 1 sein, --shutter zwischen 0 und 1".into());
     }
-    let blur = MotionBlur {
-        samples: args.motion_blur,
-        shutter: args.shutter,
-    };
+    if keys.is_empty() {
+        return Err("keine Schlüsselbilder".into());
+    }
     let total = sequence.frame_count(keys.len());
     if total == 0 {
         return Err("keine Bilder: --loop-frames und --transition-frames sind 0".into());
@@ -400,13 +441,13 @@ fn animate_command(args: &AnimateArgs) -> Result<(), String> {
         if args.skip_existing {
             return Err("--skip-existing geht nur mit Einzelbildern, nicht mit einem Video".into());
         }
-        if !args.fps.is_finite() || args.fps <= 0.0 {
+        if !fps.is_finite() || fps <= 0.0 {
             return Err("--fps muss größer als 0 sein".into());
         }
         let video_settings = VideoSettings {
             width: settings.width,
             height: settings.height,
-            fps: args.fps,
+            fps,
             crf: args.crf,
         };
         // Schon vor dem ersten Bild starten: Fehlt ffmpeg, merkt man das
@@ -472,7 +513,7 @@ fn animate_command(args: &AnimateArgs) -> Result<(), String> {
         println!(
             "Fertig in {seconds:.1} s: {} ({frames} Bilder, {:.1} s Video)",
             args.output.display(),
-            frames as f64 / args.fps
+            frames as f64 / fps
         );
         return Ok(());
     }
