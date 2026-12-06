@@ -134,9 +134,7 @@ struct Flam3Xform {
     chaos: Vec<f64>,
     /// Variationsname und Gewicht, nur Einträge ≠ 0, in Dateireihenfolge.
     variations: Vec<(String, f64)>,
-    /// Parameter parametrischer Variationen (z. B. `julian_power`). Noch ohne
-    /// Verwendung, bleiben aber erhalten, bis die Variationen portiert sind.
-    #[allow(dead_code)]
+    /// Parameter parametrischer Variationen (z. B. `julian_power`).
     params: HashMap<String, f64>,
 }
 
@@ -500,10 +498,17 @@ fn to_transform(x: &Flam3Xform, report: &mut ImportReport) -> Transform {
     let mut variations = Vec::new();
     for (name, weight) in &x.variations {
         match Variation::from_name(name) {
-            Some(kind) => variations.push(WeightedVariation {
-                kind,
-                weight: *weight,
-            }),
+            Some(kind) => {
+                // Parameter stehen in flam3 als `<variation>_<name>`, z. B.
+                // `julian_power`. Fehlt einer, gilt der Standardwert.
+                let mut v = WeightedVariation::new(kind, *weight);
+                for (value, param) in v.params.iter_mut().zip(kind.params()) {
+                    if let Some(&found) = x.params.get(&format!("{name}_{}", param.name)) {
+                        *value = found;
+                    }
+                }
+                variations.push(v);
+            }
             // Korrektur: nicht still verwerfen, sondern melden.
             None => {
                 *report
@@ -752,11 +757,25 @@ mod tests {
     #[test]
     fn unsupported_variations_are_reported() {
         let f = &parse_flam3(FEATURES).unwrap()[0];
-        assert_eq!(f.report.unsupported_variations.get("julian"), Some(&1));
-        // julian_power ist ein Parameter, kein unbekanntes Attribut
-        assert!(f.report.unknown.iter().all(|u| !u.contains("julian_power")));
-        // Die unterstützte Variation derselben Transformation bleibt erhalten
-        assert_eq!(f.scene.transforms[1].variations.len(), 1);
+        assert_eq!(f.report.unsupported_variations.get("super_shape"), Some(&1));
+        // super_shape_m ist ein Parameter, kein unbekanntes Attribut
+        assert!(
+            f.report
+                .unknown
+                .iter()
+                .all(|u| !u.contains("super_shape_m"))
+        );
+        // Die unterstützten Variationen derselben Transformation bleiben erhalten
+        assert_eq!(f.scene.transforms[1].variations.len(), 2);
+    }
+
+    #[test]
+    fn variation_parameters_are_read() {
+        let f = &parse_flam3(FEATURES).unwrap()[0];
+        let julian = f.scene.transforms[1].variations[1];
+        assert_eq!(julian.kind, Variation::Julian);
+        assert_eq!(julian.weight, 0.5);
+        assert_eq!(julian.params, [3.0, 0.5, 0.0, 0.0]);
     }
 
     #[test]

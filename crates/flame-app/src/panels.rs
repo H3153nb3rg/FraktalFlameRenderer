@@ -230,10 +230,7 @@ fn new_transform() -> Transform {
             e: 0.5,
             f: 0.0,
         },
-        variations: vec![WeightedVariation {
-            kind: Variation::Linear,
-            weight: 1.0,
-        }],
+        variations: vec![WeightedVariation::new(Variation::Linear, 1.0)],
         post: None,
     }
 }
@@ -277,9 +274,14 @@ fn transform(ui: &mut Ui, t: &mut Transform) -> bool {
                 .selected_text(v.kind.name())
                 .show_ui(ui, |ui| {
                     for kind in Variation::ALL {
-                        changed |= ui
+                        if ui
                             .selectable_value(&mut v.kind, kind, kind.name())
-                            .changed();
+                            .changed()
+                        {
+                            // Neue Variation: Parameter auf ihre Standardwerte.
+                            *v = WeightedVariation::new(kind, v.weight);
+                            changed = true;
+                        }
                     }
                 });
             changed |= ui.add(DragValue::new(&mut v.weight).speed(0.01)).changed();
@@ -291,16 +293,28 @@ fn transform(ui: &mut Ui, t: &mut Transform) -> bool {
                 remove = Some(k);
             }
         });
+        // Eigene Parameter, eingerückt unter ihrer Variation. `zip` läuft
+        // über Werte und Beschreibungen gleichzeitig und hört beim kürzeren
+        // auf, also nach den Parametern, die die Variation wirklich hat.
+        let params = v.kind.params();
+        if !params.is_empty() {
+            ui.indent(("params", k), |ui| {
+                for (value, param) in v.params.iter_mut().zip(params) {
+                    ui.horizontal(|ui| {
+                        changed |= ui.add(DragValue::new(value).speed(0.01)).changed();
+                        ui.label(param.name);
+                    });
+                }
+            });
+        }
     }
     if let Some(k) = remove {
         t.variations.remove(k);
         changed = true;
     }
     if ui.button("Variation hinzufügen").clicked() {
-        t.variations.push(WeightedVariation {
-            kind: Variation::Linear,
-            weight: 0.5,
-        });
+        t.variations
+            .push(WeightedVariation::new(Variation::Linear, 0.5));
         changed = true;
     }
     changed

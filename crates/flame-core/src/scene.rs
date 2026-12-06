@@ -41,9 +41,10 @@ impl Transform {
         let q = self.pre.apply(p);
         // Die Summe aller Variationen. `fold` geht die Liste durch und trägt
         // dabei einen Wert (hier die Summe) von Element zu Element weiter.
-        let sum = self.variations.iter().fold(Point::ORIGIN, |acc, v| {
-            acc + v.kind.apply(q, v.weight, &self.pre, rng)
-        });
+        let sum = self
+            .variations
+            .iter()
+            .fold(Point::ORIGIN, |acc, v| acc + v.apply(q, &self.pre, rng));
         match &self.post {
             Some(post) => post.apply(sum),
             None => sum,
@@ -254,10 +255,7 @@ pub fn symmetry_transforms(symmetry: i32) -> Vec<Transform> {
         color_speed: 0.0,
         opacity: 1.0,
         pre,
-        variations: vec![WeightedVariation {
-            kind: crate::Variation::Linear,
-            weight: 1.0,
-        }],
+        variations: vec![WeightedVariation::new(crate::Variation::Linear, 1.0)],
         post: None,
     };
 

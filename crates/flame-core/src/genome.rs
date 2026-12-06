@@ -271,7 +271,7 @@ pub fn mutate_with(scene: &Scene, kind: Mutation, rng: &mut Rng) -> Option<Scene
             let kind = pick(rng, &others);
             match t.variations.get_mut(j) {
                 Some(v) => v.kind = kind,
-                None => t.variations.push(WeightedVariation { kind, weight: 1.0 }),
+                None => t.variations.push(WeightedVariation::new(kind, 1.0)),
             }
         }
         Mutation::AddTransform => {
@@ -431,27 +431,18 @@ fn random_scene(rng: &mut Rng) -> Scene {
 /// Variationen (oder genau `shared`, falls angegeben).
 fn random_transform(rng: &mut Rng, shared: Option<Variation>) -> Transform {
     let variations = match shared {
-        Some(kind) => vec![WeightedVariation { kind, weight: 1.0 }],
+        Some(kind) => vec![WeightedVariation::new(kind, 1.0)],
         None => {
             let first = pick(rng, &Variation::ALL);
             if rng.next_f64() < 0.5 {
-                vec![WeightedVariation {
-                    kind: first,
-                    weight: 1.0,
-                }]
+                vec![WeightedVariation::new(first, 1.0)]
             } else {
                 let others: Vec<Variation> =
                     Variation::ALL.into_iter().filter(|&v| v != first).collect();
                 let w = 0.2 + 0.6 * rng.next_f64();
                 vec![
-                    WeightedVariation {
-                        kind: first,
-                        weight: w,
-                    },
-                    WeightedVariation {
-                        kind: pick(rng, &others),
-                        weight: 1.0 - w,
-                    },
+                    WeightedVariation::new(first, w),
+                    WeightedVariation::new(pick(rng, &others), 1.0 - w),
                 ]
             }
         }

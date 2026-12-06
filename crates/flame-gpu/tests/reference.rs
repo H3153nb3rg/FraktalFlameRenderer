@@ -376,13 +376,10 @@ fn every_variation_matches_the_cpu() {
                 f: t.pre.f + 0.3,
             };
             t.variations = vec![
+                WeightedVariation::new(Variation::Linear, 0.5),
                 WeightedVariation {
-                    kind: Variation::Linear,
-                    weight: 0.5,
-                },
-                WeightedVariation {
-                    kind: v,
-                    weight: 0.5,
+                    params: test_params(v),
+                    ..WeightedVariation::new(v, 0.5)
                 },
             ];
         }
@@ -404,4 +401,22 @@ fn every_variation_matches_the_cpu() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Parameter für `every_variation_matches_the_cpu`. Die Standardwerte von
+/// flam3 sind teils langweilig (pdj mit lauter Nullen ergibt einen festen
+/// Punkt), deshalb hier Werte, bei denen etwas zu sehen ist.
+fn test_params(v: flame_core::Variation) -> [f64; 4] {
+    use flame_core::Variation as V;
+    match v {
+        V::Blob => [0.2, 1.5, 3.0, 0.0],
+        V::Pdj => [1.1, -0.7, 2.3, 0.4],
+        V::Fan2 => [0.5, 0.2, 0.0, 0.0],
+        V::Rings2 => [0.3, 0.0, 0.0, 0.0],
+        V::Perspective => [0.4, 2.0, 0.0, 0.0],
+        V::Julian | V::Juliascope => [3.0, 1.0, 0.0, 0.0],
+        V::Curl => [0.6, 0.3, 0.0, 0.0],
+        V::Rectangles => [0.25, 0.15, 0.0, 0.0],
+        _ => flame_core::WeightedVariation::new(v, 1.0).params,
+    }
 }
