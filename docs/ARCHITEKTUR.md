@@ -136,6 +136,17 @@ die Karte nie leerläuft.
   mittlere Helligkeit (mindestens 0,04, sonst Nebel). Die Bedeckung allein
   taugt nicht gegen Nebel, weil auch gute Flames wie `spiral` das ganze Bild
   füllen. Bis zu 30 Versuche, sonst gewinnt die beste Kandidatin.
+- Unter tauglichen Kandidatinnen entscheidet `Score::appeal` (es werden
+  bis zu 4 taugliche gesammelt): Kontrast (90-%- minus 10-%-Quantil der
+  Helligkeit), Detail auf voller und halber Größe (das Kleinere zählt,
+  Rauschen verschwindet beim Verkleinern), Farbvielfalt (Entropie der
+  Farbtöne, zählt halb) und Schwerpunkt (Anteil der Helligkeit in den
+  hellsten 25 % der Pixel; ganz karge Bilder bekommen wieder Abzug).
+- `genome::taste` enthält die Erfahrungswerte: Gewichte für die Wahl der
+  Variationen (rauschende wie `blur` selten), Bereiche für ihre Parameter,
+  Affinen meist als Drehung mit Verkleinerung, Final Transforms aus einer
+  kleinen Liste formgebender Variationen. Die Mutation „Parameter“
+  verschiebt Parameter um bis zu 15 % ihres Bereichs.
 - `fit_camera` richtet die Kamera an den 2-%/98-%-Quantilen der Punkte aus
   (`render::sample_points`). Breiter als 100 Welteinheiten heißt: Die
   Punkte laufen auseinander, die Szene wird verworfen.

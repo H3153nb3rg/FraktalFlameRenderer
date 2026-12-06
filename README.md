@@ -130,7 +130,13 @@ aktuelle Szene an je einer Stelle (Form, Variation, Farben, Palette,
 Symmetrie …), „Kreuzen mit …“ mischt sie mit einer zweiten aus einer Datei.
 Ein Klick übernimmt eine Variante, Strg+Z holt die vorige Szene zurück.
 Langweilige Ergebnisse (ein Punkt, eine dünne Linie, grauer Brei) werden
-vorher aussortiert.
+vorher aussortiert. Gewürfelt wird nach Erfahrungswerten (welche
+Variationen, welche Parameter, eher zusammenziehende Affinen), und unter
+mehreren brauchbaren Kandidatinnen gewinnt die mit mehr Kontrast, Detail,
+Farbe und Schwerpunkt. Vorher (links) und nachher (rechts), je 16
+Zufallsszenen mit denselben Seeds:
+
+![Zufallsszenen vorher und nachher](docs/genom-vorher-nachher.jpg)
 
 ![Varianten der Spirale](docs/varianten.jpg)
 

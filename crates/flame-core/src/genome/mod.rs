@@ -8,11 +8,17 @@
 //! - [`mutate`]: die aktuelle Szene an einer Stelle verändern,
 //! - [`crossover`]: zwei Szenen zu einem „Kind“ mischen.
 //!
-//! Die meisten Zufallsszenen sind langweilig: Alle Punkte laufen in einen
-//! einzigen Punkt zusammen, bilden eine dünne Linie oder füllen als Brei das
-//! ganze Bild. Deshalb rendert [`score`] jede Kandidatin winzig klein und
-//! misst, wie viel vom Bild sie bedeckt. Wer durchfällt, wird verworfen und
-//! neu ausgewürfelt (höchstens [`TRIES`] Mal; sonst gewinnt die beste).
+//! Zweierlei sorgt dafür, dass dabei möglichst oft etwas Schönes
+//! herauskommt:
+//!
+//! 1. Gewürfelt wird nicht blind, sondern mit Erfahrungswerten: welche
+//!    Variationen, welche Parameter, welche Affinen (Modul [`taste`]).
+//! 2. [`score`] rendert jede Kandidatin winzig klein und misst sie. Zuerst,
+//!    ob sie überhaupt taugt (nicht nur ein Punkt, kein Nebel, nicht neben
+//!    dem Bild). Unter den tauglichen gewinnt die mit dem höchsten
+//!    [`Score::appeal`]: Kontrast, Detail auf zwei Größen, Farbvielfalt und
+//!    ein Schwerpunkt. Ein Maß für „schön“ ist das nicht, aber es sortiert
+//!    Langweiliges zuverlässig nach hinten.
 //!
 //! Alle Funktionen nehmen den Zufallsgenerator als `&mut Rng`. Gleicher Seed
 //! heißt gleiches Ergebnis, das macht die Tests reproduzierbar.
@@ -21,10 +27,17 @@ use crate::palette::{Gradient, PALETTE_SIZE};
 use crate::render::{RenderSettings, render, sample_points};
 use crate::rng::Rng;
 use crate::scene::{Camera, FORMAT_VERSION, Filter, ToneMap};
-use crate::{Affine, Point, Scene, Transform, Variation, WeightedVariation};
+use crate::{Affine, Point, Scene, Transform, WeightedVariation};
+
+pub mod taste;
 
 /// So viele Kandidatinnen werden höchstens ausprobiert.
 pub const TRIES: usize = 30;
+
+/// Unter so vielen tauglichen Kandidatinnen wird die reizvollste gewählt.
+/// Mehr wäre gründlicher, kostet aber Zeit: Jede Kandidatin wird einmal
+/// klein gerendert.
+const CHOOSE_FROM: usize = 4;
 
 /// Höchstens so viele Transformationen erzeugt [`mutate`].
 const MAX_TRANSFORMS: usize = 6;
@@ -51,6 +64,19 @@ pub struct Score {
     /// Feine Linien und Kanten ergeben hohe Werte; weicher Nebel ohne
     /// Zeichnung liegt um 0,03.
     pub structure: f64,
+    /// Abstand zwischen dunklen und hellen Stellen: helles 90-%-Quantil
+    /// minus dunkles 10-%-Quantil der Helligkeit, 0 bis 1.
+    pub contrast: f64,
+    /// Wie [`structure`](Self::structure), aber auf einem halb so großen
+    /// Bild. Fraktale haben Zeichnung auf allen Größen; Rauschen nur im
+    /// Kleinen, es verschwindet beim Verkleinern.
+    pub coarse_structure: f64,
+    /// Wie viele verschiedene Farbtöne vorkommen, 0 (einfarbig) bis 1.
+    pub colorfulness: f64,
+    /// Anteil der Helligkeit in den hellsten 25 % der Pixel. Gleichmäßiger
+    /// Nebel liegt nahe 0,25, ein Bild mit klarem Schwerpunkt deutlich
+    /// darüber.
+    pub focus: f64,
 }
 
 impl Score {
@@ -73,6 +99,20 @@ impl Score {
 
     pub fn is_good(&self) -> bool {
         self.badness() == 0.0
+    }
+
+    /// Wie reizvoll das Bild vermutlich ist, 0 bis 1. Nur zum Vergleich
+    /// tauglicher Kandidatinnen untereinander gedacht.
+    pub fn appeal(&self) -> f64 {
+        // Jeder Teil wird auf 0 bis 1 gebracht. `clamp` begrenzt auf einen
+        // Bereich.
+        let detail = (self.structure.min(self.coarse_structure) / 0.15).clamp(0.0, 1.0);
+        // Schwerpunkt: ab 0,6 voll. Über 0,9 steckt fast alles in wenigen
+        // Pixeln, das Bild ist eher karg; dann wieder etwas weniger.
+        let focus = ((self.focus - 0.3) / 0.3).clamp(0.0, 1.0)
+            - 0.5 * ((self.focus - 0.9) / 0.1).clamp(0.0, 1.0);
+        // Farbe zählt halb: Auch einfarbige Flames können schön sein.
+        (self.contrast + detail + focus + 0.5 * self.colorfulness) / 3.5
     }
 }
 
@@ -111,30 +151,114 @@ pub fn score(scene: &Scene) -> Score {
     let hist = &out.histogram;
     let g = out.geometry.gutter;
     // Nur das Bild selbst zählen, nicht einen eventuellen Rand.
-    // Treffer je Pixel ohne den Rand, auf der Log-Skala: `ln(1 + n)`.
     let (w, h) = (hist.width - 2 * g, hist.height - 2 * g);
-    let level =
-        |x: usize, y: usize| (1.0 + f64::from(hist.cells[(y + g) * hist.width + x + g][3])).ln();
-    let mut hit = 0usize;
-    let (mut diff, mut sum) = (0.0, 0.0);
-    for y in 0..h {
-        for x in 0..w {
-            let l = level(x, y);
-            if l > 0.0 {
-                hit += 1;
-            }
-            // Unterschied zum rechten und zum unteren Nachbarn.
-            if x + 1 < w && y + 1 < h {
-                diff += (l - level(x + 1, y)).abs() + (l - level(x, y + 1)).abs();
-                sum += 2.0 * l;
-            }
-        }
-    }
+    let cell = |x: usize, y: usize| hist.cells[(y + g) * hist.width + x + g];
+    // Treffer je Pixel auf der Log-Skala, `ln(1 + n)`, wie beim Tone Mapping.
+    let levels: Vec<f64> = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (y, x)))
+        .map(|(y, x)| (1.0 + f64::from(cell(x, y)[3])).ln())
+        .collect();
+    let hit = levels.iter().filter(|&&l| l > 0.0).count();
+    let (half, hw, hh) = downsample(&levels, w, h);
     Score {
         coverage: hit as f64 / (w * h).max(1) as f64,
         inside: hist.total_hits() / out.iterations.max(1) as f64,
-        structure: if sum > 0.0 { diff / sum } else { 0.0 },
+        structure: structure(&levels, w, h),
+        contrast: contrast(&levels),
+        coarse_structure: structure(&half, hw, hh),
+        colorfulness: colorfulness(&hist.cells, hist.width, g, w, h),
+        focus: focus(&levels),
     }
+}
+
+/// Mittlerer Unterschied zum rechten und unteren Nachbarn, geteilt durch
+/// die mittlere Helligkeit.
+fn structure(levels: &[f64], w: usize, h: usize) -> f64 {
+    let at = |x: usize, y: usize| levels[y * w + x];
+    let (mut diff, mut sum) = (0.0, 0.0);
+    for y in 0..h.saturating_sub(1) {
+        for x in 0..w.saturating_sub(1) {
+            let l = at(x, y);
+            diff += (l - at(x + 1, y)).abs() + (l - at(x, y + 1)).abs();
+            sum += 2.0 * l;
+        }
+    }
+    if sum > 0.0 { diff / sum } else { 0.0 }
+}
+
+/// Halbe Größe: je 2 × 2 Pixel gemittelt.
+fn downsample(levels: &[f64], w: usize, h: usize) -> (Vec<f64>, usize, usize) {
+    let (hw, hh) = (w / 2, h / 2);
+    let mut out = Vec::with_capacity(hw * hh);
+    for y in 0..hh {
+        for x in 0..hw {
+            let at = |dx: usize, dy: usize| levels[(2 * y + dy) * w + 2 * x + dx];
+            out.push((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4.0);
+        }
+    }
+    (out, hw, hh)
+}
+
+/// 90-%- minus 10-%-Quantil der Helligkeit, relativ zum hellsten Pixel.
+fn contrast(levels: &[f64]) -> f64 {
+    let max = levels.iter().copied().fold(0.0, f64::max);
+    if max <= 0.0 {
+        return 0.0;
+    }
+    let mut sorted: Vec<f64> = levels.iter().map(|l| l / max).collect();
+    sorted.sort_by(f64::total_cmp);
+    let at = |f: f64| sorted[((sorted.len() - 1) as f64 * f) as usize];
+    at(0.9) - at(0.1)
+}
+
+/// Anteil der Helligkeit in den hellsten 25 % der Pixel.
+fn focus(levels: &[f64]) -> f64 {
+    let total: f64 = levels.iter().sum();
+    if total <= 0.0 {
+        return 0.0;
+    }
+    let mut sorted = levels.to_vec();
+    // Absteigend: `b` mit `a` vergleichen statt umgekehrt.
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let top = sorted.len().div_ceil(4);
+    sorted[..top].iter().sum::<f64>() / total
+}
+
+/// Farbvielfalt: Entropie der Farbtöne (12 Abschnitte des Farbkreises),
+/// jedes Pixel gewichtet mit seiner Helligkeit. Graue Pixel zählen nicht.
+/// Entropie misst, wie gleichmäßig sich etwas verteilt: 0, wenn alles in
+/// einem Abschnitt liegt, 1 (nach Teilen durch ln 12), wenn in allen gleich
+/// viel.
+fn colorfulness(cells: &[[f32; 4]], stride: usize, g: usize, w: usize, h: usize) -> f64 {
+    const BINS: usize = 12;
+    let mut bins = [0.0; BINS];
+    for y in 0..h {
+        for x in 0..w {
+            let [r, gr, b, n] = cells[(y + g) * stride + x + g].map(f64::from);
+            if n <= 0.0 {
+                continue;
+            }
+            let [hue, sat, _] = crate::palette::rgb_to_hsv([r / n, gr / n, b / n]);
+            if sat < 0.15 {
+                continue;
+            }
+            let bin = ((hue * BINS as f64) as usize).min(BINS - 1);
+            bins[bin] += (1.0 + n).ln();
+        }
+    }
+    let total: f64 = bins.iter().sum();
+    if total <= 0.0 {
+        return 0.0;
+    }
+    let entropy: f64 = bins
+        .iter()
+        .filter(|&&b| b > 0.0)
+        .map(|&b| {
+            let p = b / total;
+            -p * p.ln()
+        })
+        .sum();
+    entropy / (BINS as f64).ln()
 }
 
 /// Richtet die Kamera so aus, dass das Fraktal das Bild füllt. Gibt `false`
@@ -199,6 +323,8 @@ pub enum Mutation {
     Shape,
     /// Eine Variation durch eine andere ersetzen.
     Variation,
+    /// Die Parameter einer Variation leicht verschieben.
+    Params,
     AddTransform,
     RemoveTransform,
     /// Die Farben der Transformationen neu würfeln.
@@ -209,9 +335,10 @@ pub enum Mutation {
 }
 
 impl Mutation {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Shape,
         Self::Variation,
+        Self::Params,
         Self::AddTransform,
         Self::RemoveTransform,
         Self::Colors,
@@ -224,6 +351,7 @@ impl Mutation {
         match self {
             Self::Shape => "Form",
             Self::Variation => "Variation",
+            Self::Params => "Parameter",
             Self::AddTransform => "Transformation dazu",
             Self::RemoveTransform => "Transformation weg",
             Self::Colors => "Farben",
@@ -263,16 +391,29 @@ pub fn mutate_with(scene: &Scene, kind: Mutation, rng: &mut Rng) -> Option<Scene
         Mutation::Variation => {
             let t = &mut s.transforms[i];
             let j = below(rng, t.variations.len().max(1));
-            let old = t.variations.get(j).map(|v| v.kind);
-            let others: Vec<Variation> = Variation::ALL
-                .into_iter()
-                .filter(|v| Some(*v) != old)
-                .collect();
-            let kind = pick(rng, &others);
+            let old = t.variations.get(j).copied();
+            let weight = old.map_or(1.0, |v| v.weight);
+            let new = taste::random_variation(rng, weight, old.map(|v| v.kind));
             match t.variations.get_mut(j) {
-                Some(v) => v.kind = kind,
-                None => t.variations.push(WeightedVariation::new(kind, 1.0)),
+                Some(v) => *v = new,
+                None => t.variations.push(new),
             }
+        }
+        Mutation::Params => {
+            // Alle Variationen mit Parametern, über alle Transformationen.
+            // `iter_mut().flat_map(…)` macht aus der Liste von Listen eine
+            // einzige Folge.
+            let mut with_params: Vec<&mut WeightedVariation> = s
+                .transforms
+                .iter_mut()
+                .flat_map(|t| t.variations.iter_mut())
+                .filter(|v| !v.kind.params().is_empty())
+                .collect();
+            if with_params.is_empty() {
+                return None;
+            }
+            let k = below(rng, with_params.len());
+            taste::nudge_params(with_params[k], rng);
         }
         Mutation::AddTransform => {
             if n >= MAX_TRANSFORMS {
@@ -359,9 +500,11 @@ pub fn crossover(a: &Scene, b: &Scene, rng: &mut Rng) -> Scene {
     child
 }
 
-/// Probiert bis zu [`TRIES`] Kandidatinnen und nimmt die erste brauchbare,
-/// sonst die beste. `make` liefert eine Szene plus eine Beschreibung `T`
-/// (z. B. welche [`Mutation`]) oder `None`, wenn ein Versuch nichts ergibt.
+/// Probiert bis zu [`TRIES`] Kandidatinnen. Sobald [`CHOOSE_FROM`]
+/// taugliche beisammen sind, gewinnt die reizvollste ([`Score::appeal`]).
+/// Gibt es gar keine taugliche, gewinnt die am wenigsten schlechte. `make`
+/// liefert eine Szene plus eine Beschreibung `T` (z. B. welche [`Mutation`])
+/// oder `None`, wenn ein Versuch nichts ergibt.
 ///
 /// `<T>` macht die Funktion generisch: Sie funktioniert für jeden Typ `T`.
 /// `impl FnMut(…)` ist eine Closure, die bei jedem Aufruf etwas verändern
@@ -370,7 +513,11 @@ fn best_of<T>(
     rng: &mut Rng,
     mut make: impl FnMut(&mut Rng) -> Option<(Scene, T)>,
 ) -> Option<(Scene, T)> {
-    let mut best: Option<(f64, (Scene, T))> = None;
+    // Die beste taugliche (nach Reiz) und die beste untaugliche (nach
+    // Schlechtigkeit), jeweils mit ihrer Wertung.
+    let mut best_good: Option<(f64, (Scene, T))> = None;
+    let mut best_bad: Option<(f64, (Scene, T))> = None;
+    let mut good = 0;
     for _ in 0..TRIES {
         let Some(candidate) = make(rng) else {
             continue;
@@ -378,23 +525,33 @@ fn best_of<T>(
         if candidate.0.validate().is_err() {
             continue;
         }
-        let badness = score(&candidate.0).badness();
-        if badness == 0.0 {
-            return Some(candidate);
-        }
-        if best.as_ref().is_none_or(|(b, _)| badness < *b) {
-            best = Some((badness, candidate));
+        let score = score(&candidate.0);
+        if score.is_good() {
+            good += 1;
+            let appeal = score.appeal();
+            if best_good.as_ref().is_none_or(|(a, _)| appeal > *a) {
+                best_good = Some((appeal, candidate));
+            }
+            if good == CHOOSE_FROM {
+                break;
+            }
+        } else {
+            let badness = score.badness();
+            if best_bad.as_ref().is_none_or(|(b, _)| badness < *b) {
+                best_bad = Some((badness, candidate));
+            }
         }
     }
-    best.map(|(_, candidate)| candidate)
+    // `or` nimmt die zweite Möglichkeit nur, wenn die erste `None` ist.
+    best_good.or(best_bad).map(|(_, candidate)| candidate)
 }
 
 /// Eine zufällige Szene, Kamera noch nicht ausgerichtet.
 fn random_scene(rng: &mut Rng) -> Scene {
-    let n = 2 + below(rng, 3); // 2 bis 4 Transformationen
-    // Wie flam3-genome: oft dieselbe Variation für alle Transformationen,
-    // das ergibt einheitlichere Bilder.
-    let shared = (rng.next_f64() < 0.5).then(|| pick(rng, &Variation::ALL));
+    let n = 2 + below(rng, 4); // 2 bis 5 Transformationen
+    // Wie flam3-genome: oft dieselbe Variation (mit denselben Parametern)
+    // für alle Transformationen, das ergibt einheitlichere Bilder.
+    let shared = (rng.next_f64() < 0.5).then(|| taste::random_variation(rng, 1.0, None));
     let transforms = (0..n)
         .map(|i| {
             let mut t = random_transform(rng, shared);
@@ -403,11 +560,27 @@ fn random_scene(rng: &mut Rng) -> Scene {
             t
         })
         .collect();
-    let symmetry = if rng.next_f64() < 0.2 {
+    let symmetry = if rng.next_f64() < 0.25 {
         pick(rng, &SYMMETRIES)
     } else {
         0
     };
+    // Manchmal ein Final Transform, der das ganze Bild umformt (z. B. zu
+    // einer Rosette mit `julian`). Er ändert die Farbe nicht.
+    let final_transform = (rng.next_f64() < 0.15).then(|| {
+        let kind = pick(rng, &taste::FINAL_SHAPES);
+        let mut v = WeightedVariation::new(kind, 1.0);
+        v.params = taste::random_params(kind, rng);
+        Transform {
+            weight: 1.0,
+            color: 0.0,
+            color_speed: 0.0,
+            opacity: 1.0,
+            pre: Affine::IDENTITY,
+            variations: vec![v],
+            post: None,
+        }
+    });
     Scene {
         format_version: FORMAT_VERSION,
         name: "Zufall".into(),
@@ -417,7 +590,7 @@ fn random_scene(rng: &mut Rng) -> Scene {
             rotation: 0.0,
         },
         transforms,
-        final_transform: None,
+        final_transform,
         xaos: None,
         symmetry,
         palette: random_palette(rng),
@@ -428,22 +601,19 @@ fn random_scene(rng: &mut Rng) -> Scene {
 }
 
 /// Eine Transformation mit zufälliger Affine und einer oder zwei
-/// Variationen (oder genau `shared`, falls angegeben).
-fn random_transform(rng: &mut Rng, shared: Option<Variation>) -> Transform {
+/// Variationen (oder genau `shared`, falls angegeben). Gewürfelt wird nach
+/// den Erfahrungswerten in [`taste`].
+fn random_transform(rng: &mut Rng, shared: Option<WeightedVariation>) -> Transform {
     let variations = match shared {
-        Some(kind) => vec![WeightedVariation::new(kind, 1.0)],
+        Some(v) => vec![v],
         None => {
-            let first = pick(rng, &Variation::ALL);
+            let first = taste::random_variation(rng, 1.0, None);
             if rng.next_f64() < 0.5 {
-                vec![WeightedVariation::new(first, 1.0)]
+                vec![first]
             } else {
-                let others: Vec<Variation> =
-                    Variation::ALL.into_iter().filter(|&v| v != first).collect();
                 let w = 0.2 + 0.6 * rng.next_f64();
-                vec![
-                    WeightedVariation::new(first, w),
-                    WeightedVariation::new(pick(rng, &others), 1.0 - w),
-                ]
+                let second = taste::random_variation(rng, 1.0 - w, Some(first.kind));
+                vec![WeightedVariation { weight: w, ..first }, second]
             }
         }
     };
@@ -452,14 +622,7 @@ fn random_transform(rng: &mut Rng, shared: Option<Variation>) -> Transform {
         color: 0.0,
         color_speed: 0.5,
         opacity: 1.0,
-        pre: Affine {
-            a: rng.next_signed(),
-            b: rng.next_signed(),
-            c: rng.next_signed(),
-            d: rng.next_signed(),
-            e: rng.next_signed(),
-            f: rng.next_signed(),
-        },
+        pre: taste::random_affine(rng),
         variations,
         post: None,
     }
@@ -483,9 +646,10 @@ fn pick<T: Copy>(rng: &mut Rng, items: &[T]) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Variation;
 
     fn sierpinski() -> Scene {
-        serde_json::from_str(include_str!("../../../examples/sierpinski.json")).unwrap()
+        serde_json::from_str(include_str!("../../../../examples/sierpinski.json")).unwrap()
     }
 
     #[test]
@@ -498,7 +662,7 @@ mod tests {
     #[test]
     fn spiral_fills_the_image_and_is_good() {
         let scene =
-            crate::import::flam3::parse_flam3(include_str!("../../../examples/spiral.flame"))
+            crate::import::flam3::parse_flam3(include_str!("../../../../examples/spiral.flame"))
                 .unwrap()
                 .remove(0)
                 .scene;
@@ -509,7 +673,7 @@ mod tests {
     #[test]
     fn fog_is_rejected() {
         // Eine Zufallsszene, die das Bild als weicher Nebel ohne Zeichnung füllt.
-        let scene: Scene = serde_json::from_str(include_str!("../testdata/nebel.json")).unwrap();
+        let scene: Scene = serde_json::from_str(include_str!("../../testdata/nebel.json")).unwrap();
         let s = score(&scene);
         assert!(s.structure < Score::MIN_STRUCTURE, "{s:?}");
         assert!(!s.is_good());
@@ -574,6 +738,10 @@ mod tests {
     #[test]
     fn every_mutation_keeps_the_scene_valid() {
         let mut scene = sierpinski();
+        // Eine Variation mit Parametern, damit `Params` etwas zu tun hat.
+        scene.transforms[0]
+            .variations
+            .push(WeightedVariation::new(Variation::Julian, 0.2));
         // Mit Xaos, damit auch das Mitwachsen der Matrix geprüft wird.
         scene.xaos = Some(vec![vec![1.0; 3]; 3]);
         let mut rng = Rng::new(3);
@@ -583,6 +751,38 @@ mod tests {
             child.validate().unwrap();
             assert_ne!(child, scene, "{kind:?} hat nichts verändert");
         }
+    }
+
+    #[test]
+    fn params_need_a_variation_with_params() {
+        assert!(mutate_with(&sierpinski(), Mutation::Params, &mut Rng::new(1)).is_none());
+    }
+
+    #[test]
+    fn fog_has_less_appeal_than_real_flames() {
+        let fog: Scene = serde_json::from_str(include_str!("../../testdata/nebel.json")).unwrap();
+        let fog = score(&fog);
+        let spiral =
+            crate::import::flam3::parse_flam3(include_str!("../../../../examples/spiral.flame"))
+                .unwrap()
+                .remove(0)
+                .scene;
+        let spiral = score(&spiral);
+        let sierpinski = score(&sierpinski());
+        assert!(fog.appeal() < spiral.appeal(), "{fog:?} {spiral:?}");
+        assert!(fog.appeal() < sierpinski.appeal(), "{fog:?} {sierpinski:?}");
+    }
+
+    #[test]
+    fn single_colour_has_no_colorfulness() {
+        let mut scene = sierpinski();
+        scene.palette = vec![[1.0, 0.2, 0.2]; PALETTE_SIZE];
+        assert!(score(&scene).colorfulness < 0.05);
+        scene.palette = random_palette(&mut Rng::new(8));
+        for (i, t) in scene.transforms.iter_mut().enumerate() {
+            t.color = i as f64 / 2.0;
+        }
+        assert!(score(&scene).colorfulness > 0.1, "{:?}", score(&scene));
     }
 
     #[test]
