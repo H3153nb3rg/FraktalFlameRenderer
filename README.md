@@ -151,6 +151,25 @@ cargo run --release -p flame-cli -- genome cross neu.json examples/spiral.flame 
 Unter Linux braucht der Editor die Pakete `libxkbcommon-x11-0` und
 `libgl1` (bzw. die Wayland-Gegenstücke).
 
+### Animation
+
+`flame-cli animate` rendert eine Animation als Bildfolge. Jedes
+Schlüsselbild dreht sich einmal im Kreis (die Affinen drehen sich um 360°,
+danach sieht die Szene wieder gleich aus) und blendet dann ins nächste über.
+Mit `--closed` geht es am Ende zurück zum ersten, für eine Endlosschleife.
+
+```sh
+cargo run --release -p flame-cli -- animate a.json b.json c.flame -o bilder/ \
+    --loop-frames 120 --transition-frames 60 --closed --width 1920 --gpu
+ffmpeg -framerate 30 -i bilder/bild_%05d.png -c:v libx264 -pix_fmt yuv420p -crf 18 animation.mp4
+```
+
+Ein abgebrochener Lauf setzt mit `--skip-existing` fort, `--start`/`--end`
+teilen die Arbeit auf. Jedes Bild nutzt denselben Zufallsstartwert, damit
+das Rauschen weniger flimmert.
+
+![Ausschnitt einer Animation: Drehung, Übergang, Drehung](docs/animation.jpg)
+
 ### Referenzbilder
 
 `cargo test` rendert die Szenen in `crates/flame-core/tests/reference.rs`
@@ -180,7 +199,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 3. Editor mit egui
 4. Druck: 360/720 ppi, 16-Bit-TIFF mit ICC-Profil, Checkpoints (fertig)
 5. Ausbau der Variationen (Portierung aus Fractorium und flam3); 47 sind da, darunter die ersten mit eigenen Parametern; als Nächstes weitere aus flam3 (super_shape, disc2, flower, …)
-6. Animation und MP4-Export
+6. Animation und MP4-Export: Überblenden und Drehen als Bildfolge ist da, als Nächstes MP4 direkt, Bewegungsunschärfe und eine Zeitleiste im Editor
 
 ## Lizenz
 

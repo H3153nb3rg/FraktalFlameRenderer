@@ -6,6 +6,7 @@
 //! flame-cli genome random -o neu.json      neue Zufallsszene
 //! flame-cli genome mutate <datei> -o …     Szene an einer Stelle verändern
 //! flame-cli genome cross <a> <b> -o …      zwei Szenen kreuzen
+//! flame-cli animate <a> <b> … -o bilder/    Animation als Bildfolge
 //! ```
 //!
 //! Lange Renders mit `--checkpoint render.ckpt`: Der Stand wird alle 10 %
@@ -25,6 +26,7 @@ use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 use flame_core::Scene;
+use flame_core::animation::Sequence;
 use flame_core::checkpoint::Checkpoint;
 use flame_core::export::{Format, save_image};
 use flame_core::genome;
@@ -71,6 +73,62 @@ enum Command {
         #[arg(long, global = true, default_value_t = 1)]
         seed: u64,
     },
+    /// Animation als Bildfolge rendern: jedes Schlüsselbild einmal im Kreis
+    /// drehen, dann ins nächste überblenden.
+    Animate(AnimateArgs),
+}
+
+#[derive(Args)]
+struct AnimateArgs {
+    /// Schlüsselbilder: Szenen (.json) oder flam3-Dateien. Enthält eine
+    /// flam3-Datei mehrere Flames, werden alle der Reihe nach verwendet.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// Ordner für die Bilder (bild_00000.png, bild_00001.png, …).
+    #[arg(short, long)]
+    output: PathBuf,
+    /// Dateiformat der Bilder: png oder tif.
+    #[arg(long, default_value = "png")]
+    format: String,
+    /// Bilder für eine volle Drehung je Schlüsselbild (0 = nicht drehen).
+    #[arg(long, default_value_t = 120)]
+    loop_frames: u32,
+    /// Bilder für den Übergang zum nächsten Schlüsselbild.
+    #[arg(long, default_value_t = 60)]
+    transition_frames: u32,
+    /// Am Ende zurück zum ersten Schlüsselbild (Endlosschleife).
+    #[arg(long)]
+    closed: bool,
+    /// Breite in Pixeln.
+    #[arg(long, default_value_t = 1280)]
+    width: u32,
+    /// Höhe in Pixeln. Ohne Angabe: Seitenverhältnis des ersten
+    /// Schlüsselbilds, sonst quadratisch.
+    #[arg(long)]
+    height: Option<u32>,
+    /// Iterationen pro Pixel.
+    #[arg(short, long, default_value_t = 100.0)]
+    quality: f64,
+    /// Oversampling je Achse.
+    #[arg(long, default_value_t = 1)]
+    oversample: u32,
+    /// Startwert für den Zufall, für jedes Bild derselbe. Dadurch flimmert
+    /// das Rauschen weniger von Bild zu Bild.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Nur ab diesem Bild rendern (zum Aufteilen auf mehrere Läufe).
+    #[arg(long, default_value_t = 0)]
+    start: u32,
+    /// Nur bis vor dieses Bild rendern.
+    #[arg(long)]
+    end: Option<u32>,
+    /// Bilder überspringen, die es im Ordner schon gibt. So setzt ein
+    /// abgebrochener Lauf einfach fort.
+    #[arg(long)]
+    skip_existing: bool,
+    /// Auf der Grafikkarte rendern (wgpu) statt auf der CPU.
+    #[arg(long)]
+    gpu: bool,
 }
 
 #[derive(Subcommand)]
@@ -166,6 +224,7 @@ fn main() -> ExitCode {
             output,
             seed,
         } => genome_command(&action, output.as_deref(), seed),
+        Command::Animate(args) => animate_command(&args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -265,6 +324,104 @@ fn genome_command(action: &GenomeAction, output: Option<&Path>, seed: u64) -> Re
     let json = serde_json::to_string_pretty(&scene).map_err(|e| e.to_string())?;
     std::fs::write(output, json).map_err(|e| format!("{}: {e}", output.display()))?;
     println!("Gespeichert: {}", output.display());
+    Ok(())
+}
+
+fn animate_command(args: &AnimateArgs) -> Result<(), String> {
+    let extension = match args.format.to_ascii_lowercase().as_str() {
+        "png" => "png",
+        "tif" | "tiff" => "tif",
+        other => return Err(format!("--format {other}: bitte png oder tif")),
+    };
+    // Alle Flames aller Dateien, in Reihenfolge. `flat_map` hängt die Listen
+    // aneinander; `collect` in ein `Result` bricht beim ersten Fehler ab.
+    let keys: Vec<Scene> = args
+        .files
+        .iter()
+        .map(|path| load(path))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .map(|l| l.scene)
+        .collect();
+    let sequence = Sequence {
+        loop_frames: args.loop_frames,
+        transition_frames: args.transition_frames,
+        closed: args.closed,
+    };
+    let total = sequence.frame_count(keys.len());
+    if total == 0 {
+        return Err("keine Bilder: --loop-frames und --transition-frames sind 0".into());
+    }
+    let end = args.end.unwrap_or(total).min(total);
+
+    let height = args.height.unwrap_or_else(|| match keys[0].size {
+        Some([w, h]) => (f64::from(args.width) * f64::from(h) / f64::from(w)).round() as u32,
+        None => args.width,
+    });
+    if args.width == 0 || height == 0 || args.oversample == 0 {
+        return Err("Breite, Höhe und Oversampling müssen größer als 0 sein".into());
+    }
+    let settings = RenderSettings {
+        width: args.width,
+        height,
+        oversample: args.oversample,
+        quality: args.quality,
+        seed: args.seed,
+        ..RenderSettings::default()
+    };
+    std::fs::create_dir_all(&args.output).map_err(|e| format!("{}: {e}", args.output.display()))?;
+    let gpu = if args.gpu {
+        let gpu = GpuRenderer::new().map_err(|e| e.to_string())?;
+        println!("Grafikkarte: {}", gpu.adapter_name);
+        Some(gpu)
+    } else {
+        None
+    };
+    println!(
+        "{} Schlüsselbild(er), {total} Bilder, {} × {} px; rendere {}–{}",
+        keys.len(),
+        settings.width,
+        settings.height,
+        args.start,
+        end.saturating_sub(1)
+    );
+
+    let start_all = Instant::now();
+    for frame in args.start..end {
+        let path = args.output.join(format!("bild_{frame:05}.{extension}"));
+        if args.skip_existing && path.exists() {
+            continue;
+        }
+        let start = Instant::now();
+        let scene = sequence.frame(&keys, frame);
+        let image = match &gpu {
+            Some(gpu) => {
+                gpu.render_image(&scene, &settings, &())
+                    .map_err(|e| e.to_string())?
+                    .image
+            }
+            None => {
+                let out = flame_core::render::render(&scene, &settings);
+                flame_core::tonemap::tone_map(&out.histogram, &scene, &settings)
+            }
+        };
+        // Für Videos kein Farbprofil: Schnittprogramme nehmen ohnehin sRGB an.
+        save_image(&image, &path, None, None).map_err(|e| e.to_string())?;
+        println!(
+            "  Bild {frame}/{} ({:.2} s)",
+            total - 1,
+            start.elapsed().as_secs_f64()
+        );
+    }
+    println!(
+        "Fertig in {:.1} s. Ein Video daraus, z. B. mit ffmpeg:",
+        start_all.elapsed().as_secs_f64()
+    );
+    println!(
+        "  ffmpeg -framerate 30 -i {}/bild_%05d.{extension} -c:v libx264 -pix_fmt yuv420p -crf 18 animation.mp4",
+        args.output.display()
+    );
     Ok(())
 }
 

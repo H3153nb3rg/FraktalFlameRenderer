@@ -183,6 +183,25 @@ die Karte nie leerläuft.
 - Gegengeprüft mit LittleCMS (über Pillow): Umrechnung nach dem eingebauten
   sRGB und nach Lab ergibt für Testfarben dieselben Werte.
 
+## Animation (`flame_core::animation`)
+
+- Schlüsselbilder sind gewöhnliche Szenen. `Sequence` legt fest, wie viele
+  Bilder eine Drehung (`loop_frames`) und ein Übergang
+  (`transition_frames`) bekommen; `closed` führt zurück zum Anfang.
+- Drehung wie flam3: Der lineare Teil jeder Pre-Affine wird mit einer
+  Drehung multipliziert, die Verschiebung bleibt. Nach 360° ist die Szene
+  wieder dieselbe, die Schleife nahtlos.
+- `align` bringt zwei Szenen auf denselben Aufbau: fehlende Transformationen
+  als Kopie mit Gewicht 0, fehlende Variationen mit Gewicht 0 (Parameter
+  vom Gegenstück), verschiedene Symmetrie als ausgeschriebene
+  Transformationen, ein fehlender Final Transform als `linear`, Xaos mit 1.
+- `interpolate`: Affinen spaltenweise als Winkel (kürzerer Weg) und Länge
+  (geometrisch), Verschiebung geradlinig; Kamerabreite geometrisch;
+  Paletten in RGB (flam3 nimmt meist HSV); alles andere geradlinig. Der
+  Übergang läuft mit 3t² − 2t³ weich an und aus.
+- Noch offen: Bewegungsunschärfe (flam3 mittelt mehrere Zeitpunkte je
+  Bild), Catmull-Rom-Kurven über mehrere Schlüsselbilder, MP4 direkt.
+
 ## Speicherbedarf (Histogramm, 16 Byte pro Pixel)
 
 | Stufe | Pixel | Histogramm |
