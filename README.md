@@ -81,6 +81,12 @@ schon wenige Iterationen ein ruhiges Bild ergeben. Radius und Filter stehen
 in der Szene (`filter`) bzw. in der .flame-Datei und lassen sich mit
 `--estimator-radius` (0 = aus) und `--filter-radius` überschreiben.
 
+Unterstützt werden bisher 23 Variationen aus flam3, alle ohne eigene
+Parameter: linear, sinusoidal, spherical, swirl, horseshoe, polar,
+handkerchief, heart, disc, spiral, hyperbolic, diamond, ex, bent, fisheye,
+exponential, power, cosine, eyefish, bubble, cylinder, tangent, cross.
+Andere Variationen in einer .flame-Datei meldet der Import (`flame-cli info`).
+
 ![Ohne (links) und mit Dichteschätzung (rechts), oben 20, unten 500 Iterationen pro Pixel](examples/dichteschaetzung-vergleich.png)
 
 ### Editor
@@ -164,7 +170,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 2. Vollständiger GPU-Kern mit großem Histogramm, Dichteschätzung, Tonemapping
 3. Editor mit egui
 4. Druck: 360/720 ppi, 16-Bit-TIFF mit ICC-Profil, Checkpoints (fertig)
-5. Ausbau der Variationen (Portierung aus Fractorium und flam3)
+5. Ausbau der Variationen (Portierung aus Fractorium und flam3); 23 ohne Parameter sind da, als Nächstes die mit Parametern und Zufall
 6. Animation und MP4-Export
 
 ## Lizenz

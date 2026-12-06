@@ -60,6 +60,21 @@ Kurzfassung des Konzepts vom 4.12.2026.
 - Die GPU wird gegen dieselben Referenzbilder getestet wie die CPU; in der CI
   unter Linux mit dem Software-Treiber lavapipe.
 
+## Variationen
+
+- Jede Variation steht zweimal: in Rust (`flame-core/src/variation.rs`, mit
+  Erklärung) und in WGSL (`flame-gpu/src/chaos.wgsl`). `kind_index` in
+  `buffers.rs` verbindet beide über eine Nummer.
+- Formeln wie flam3 `variations.c`, auch die Eigenheiten: θ = atan2(x, y),
+  `fisheye` vertauscht x und y.
+- Test `values_match_flam3`: Werte für einen Punkt, unabhängig in Python
+  nachgerechnet. Test `every_variation_matches_the_cpu`: jede Variation in
+  einer kleinen Szene auf GPU und CPU, Vergleich wie bei den Referenzbildern.
+- Die GPU schwingt jeden Thread beim ersten Start 100 statt 20 Schritte ein.
+  Bei 64 Ki Threads macht ein Thread in kleinen Bildern nur wenige Dutzend
+  Schritte; langsam einschwingende Szenen (z. B. `spiral`) bekamen sonst
+  einen Schleier aus Punkten neben dem Fraktal.
+
 ## Fortschritt
 
 CPU- und GPU-Renderer melden ihren Stand über das Trait

@@ -7,6 +7,7 @@
 //! Linux genügt der Software-Treiber lavapipe (`mesa-vulkan-drivers`).
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use flame_core::Scene;
 use flame_core::compare::{REFERENCE_CASES, compare, difference, reference_settings};
@@ -17,6 +18,25 @@ use flame_gpu::GpuRenderer;
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Nur ein Test zur Zeit darf die GPU benutzen.
+///
+/// `cargo test` startet die Tests eines Programms parallel in mehreren
+/// Threads, und jeder Test baut sich sein eigenes wgpu-Gerät. Der
+/// Software-Treiber lavapipe auf CI stürzt dabei gelegentlich mit SIGSEGV
+/// ab, wenn mehrere Geräte gleichzeitig entstehen und arbeiten. Eine echte
+/// Grafikkarte hat damit kein Problem, aber die Tests werden so einfach
+/// nacheinander ausgeführt.
+///
+/// Das Ergebnis ist ein „Guard“: Solange die Variable lebt, ist das Schloss
+/// zu; am Ende des Tests gibt Rust es automatisch wieder frei. Ist ein
+/// anderer Test mit gehaltenem Schloss gescheitert, gilt der Mutex als
+/// „vergiftet“; `into_inner` nimmt ihn trotzdem, damit nicht alle folgenden
+/// Tests mitscheitern.
+fn exclusive_gpu() -> MutexGuard<'static, ()> {
+    static GPU: Mutex<()> = Mutex::new(());
+    GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn load_scene(path: &Path) -> Scene {
@@ -30,6 +50,7 @@ fn load_scene(path: &Path) -> Scene {
 
 #[test]
 fn gpu_matches_cpu_references() {
+    let _gpu_lock = exclusive_gpu();
     let gpu = match GpuRenderer::new() {
         Ok(gpu) => gpu,
         Err(e) => {
@@ -79,6 +100,7 @@ fn gpu_matches_cpu_references() {
 /// etwa weil ein Struct in WGSL anders groß ist als in Rust.
 #[test]
 fn every_iteration_lands_in_the_histogram() {
+    let _gpu_lock = exclusive_gpu();
     let Ok(gpu) = GpuRenderer::new() else {
         eprintln!("Übersprungen: keine Grafikkarte");
         return;
@@ -104,6 +126,7 @@ fn every_iteration_lands_in_the_histogram() {
 /// ergeben unabhängig von der Reihenfolge dieselbe Summe.
 #[test]
 fn bands_give_the_same_histogram() {
+    let _gpu_lock = exclusive_gpu();
     let Ok(mut gpu) = GpuRenderer::new() else {
         eprintln!("Übersprungen: keine Grafikkarte");
         return;
@@ -149,6 +172,7 @@ fn pixel_difference(a: &Image, b: &Image) -> (f32, f32) {
 /// Rauschen dazwischenkommt.
 #[test]
 fn gpu_tone_mapping_matches_cpu() {
+    let _gpu_lock = exclusive_gpu();
     let Ok(gpu) = GpuRenderer::new() else {
         eprintln!("Übersprungen: keine Grafikkarte");
         return;
@@ -180,6 +204,7 @@ fn gpu_tone_mapping_matches_cpu() {
 /// Auch die Dichteschätzung muss über Bandgrenzen hinweg bitgleich sein.
 #[test]
 fn bands_give_the_same_image() {
+    let _gpu_lock = exclusive_gpu();
     let Ok(mut gpu) = GpuRenderer::new() else {
         eprintln!("Übersprungen: keine Grafikkarte");
         return;
@@ -198,8 +223,8 @@ fn bands_give_the_same_image() {
 #[test]
 fn progress_reaches_the_end() {
     use flame_core::progress::Stage;
-    use std::sync::Mutex;
 
+    let _gpu_lock = exclusive_gpu();
     let Ok(gpu) = GpuRenderer::new() else {
         eprintln!("Übersprungen: keine Grafikkarte");
         return;
@@ -234,6 +259,7 @@ fn progress_reaches_the_end() {
 fn checkpoint_in_pieces() {
     use flame_core::checkpoint::Checkpoint;
 
+    let _gpu_lock = exclusive_gpu();
     let Ok(gpu) = GpuRenderer::new() else {
         eprintln!("Übersprungen: keine Grafikkarte");
         return;
@@ -282,6 +308,7 @@ fn cancel_on_the_gpu() {
         }
     }
 
+    let _gpu_lock = exclusive_gpu();
     let Ok(gpu) = GpuRenderer::new() else {
         eprintln!("Übersprungen: keine Grafikkarte");
         return;
@@ -304,4 +331,73 @@ fn cancel_on_the_gpu() {
     assert!(cp.iterations > 0 && !cp.is_complete(), "{}", cp.iterations);
     let hits: f64 = cp.histogram.cells.iter().map(|c| f64::from(c[3])).sum();
     assert_eq!(hits as u64, cp.iterations);
+}
+
+/// Jede Variation muss auf der GPU dasselbe Bild ergeben wie auf der CPU.
+/// Dafür bekommt jede eine kleine Szene: drei verkleinernde Transformationen
+/// (wie beim Sierpinski-Dreieck), je halb linear, halb die Variation. So
+/// bleibt das Fraktal beisammen, und die Variation prägt trotzdem das Bild.
+#[test]
+fn every_variation_matches_the_cpu() {
+    use flame_core::genome::fit_camera;
+    use flame_core::{Affine, Variation, WeightedVariation};
+
+    let _gpu_lock = exclusive_gpu();
+    let gpu = match GpuRenderer::new() {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            eprintln!("Übersprungen: {e}");
+            return;
+        }
+    };
+    let settings = flame_core::render::RenderSettings {
+        width: 80,
+        height: 60,
+        quality: 400.0,
+        ..reference_settings()
+    };
+    let mut failures = Vec::new();
+    for v in Variation::ALL {
+        let mut scene = load_scene(&workspace().join("examples/sierpinski.json"));
+        scene.size = Some([4, 3]);
+        for (i, t) in scene.transforms.iter_mut().enumerate() {
+            // Etwas Drehung, damit auch die Winkel-Variationen etwas zu tun haben.
+            let angle = 0.3 * i as f64;
+            let (s, c) = angle.sin_cos();
+            t.pre = Affine {
+                a: 0.5 * c,
+                b: -0.5 * s,
+                d: 0.5 * s,
+                e: 0.5 * c,
+                ..t.pre
+            };
+            t.variations = vec![
+                WeightedVariation {
+                    kind: Variation::Linear,
+                    weight: 0.5,
+                },
+                WeightedVariation {
+                    kind: v,
+                    weight: 0.5,
+                },
+            ];
+        }
+        assert!(fit_camera(&mut scene), "{}", v.name());
+        let cpu = {
+            let out = flame_core::render::render(&scene, &settings);
+            tone_map(&out.histogram, &scene, &settings)
+        };
+        let image = gpu.render_image(&scene, &settings, &()).unwrap().image;
+        let c = compare(&image, &cpu);
+        println!(
+            "{:13} mittlere Abweichung {:.5}, größte {:.4}",
+            v.name(),
+            c.mean,
+            c.max
+        );
+        if !c.within_tolerance() {
+            failures.push(format!("{}: {c:?}", v.name()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

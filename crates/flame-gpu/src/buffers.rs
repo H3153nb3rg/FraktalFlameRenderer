@@ -103,6 +103,23 @@ pub fn kind_index(v: Variation) -> u32 {
         Variation::Swirl => 3,
         Variation::Horseshoe => 4,
         Variation::Polar => 5,
+        Variation::Handkerchief => 6,
+        Variation::Heart => 7,
+        Variation::Disc => 8,
+        Variation::Spiral => 9,
+        Variation::Hyperbolic => 10,
+        Variation::Diamond => 11,
+        Variation::Ex => 12,
+        Variation::Bent => 13,
+        Variation::Fisheye => 14,
+        Variation::Exponential => 15,
+        Variation::Power => 16,
+        Variation::Cosine => 17,
+        Variation::Eyefish => 18,
+        Variation::Bubble => 19,
+        Variation::Cylinder => 20,
+        Variation::Tangent => 21,
+        Variation::Cross => 22,
     }
 }
 
