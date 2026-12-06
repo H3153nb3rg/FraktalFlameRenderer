@@ -22,6 +22,7 @@ pub mod rng;
 pub mod scene;
 pub mod tonemap;
 pub mod variation;
+pub mod video;
 
 pub use affine::Affine;
 pub use point::Point;

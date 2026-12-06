@@ -119,7 +119,7 @@ pub fn save_image(
 }
 
 /// Wandelt die Werte 0..1 in 16-Bit-Ganzzahlen 0..65535, R G B hintereinander.
-fn to_u16(image: &Image) -> Vec<u16> {
+pub(crate) fn to_u16(image: &Image) -> Vec<u16> {
     image
         .pixels
         .iter()

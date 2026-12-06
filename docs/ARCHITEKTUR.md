@@ -199,8 +199,14 @@ die Karte nie leerläuft.
   (geometrisch), Verschiebung geradlinig; Kamerabreite geometrisch;
   Paletten in RGB (flam3 nimmt meist HSV); alles andere geradlinig. Der
   Übergang läuft mit 3t² − 2t³ weich an und aus.
+- Videos (`flame_core::video`): ffmpeg läuft als eigener Prozess und
+  bekommt die Bilder als rohes 16-Bit-RGB (`rgb48le`) über seine
+  Standardeingabe. Umrechnung nach BT.709, ungerade Größen werden um eine
+  Pixelreihe aufgefüllt. .mp4/.mkv: H.264 mit `-crf`; .mov: ProRes 422 HQ.
+  Einen eigenen Encoder einzubauen lohnt nicht, ffmpeg ist überall zu
+  haben und besser.
 - Noch offen: Bewegungsunschärfe (flam3 mittelt mehrere Zeitpunkte je
-  Bild), Catmull-Rom-Kurven über mehrere Schlüsselbilder, MP4 direkt.
+  Bild), Catmull-Rom-Kurven über mehrere Schlüsselbilder.
 
 ## Speicherbedarf (Histogramm, 16 Byte pro Pixel)
 
