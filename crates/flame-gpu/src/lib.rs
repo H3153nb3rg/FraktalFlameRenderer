@@ -267,6 +267,76 @@ impl GpuRenderer {
         self.finish(scene, settings, run, chaos_seconds, image_bytes, progress)
     }
 
+    /// Wie [`Self::render_image`], aber aus mehreren Szenen in ein
+    /// Histogramm, z. B. für Bewegungsunschärfe. Gegenstück zu
+    /// [`flame_core::render::render_blurred`]; die Iterationen werden genauso
+    /// aufgeteilt.
+    ///
+    /// `scene` ist das Bild selbst, mit ihm wird getönt. Zwischen zwei
+    /// Szenen wandert das Histogramm einmal zurück in den Hauptspeicher und
+    /// wieder auf die Karte, weil `chaos_game` für jede Szene neue Puffer
+    /// anlegt. Bei Videogrößen kostet das wenig.
+    pub fn render_image_blurred(
+        &self,
+        scene: &Scene,
+        samples: &[Scene],
+        settings: &RenderSettings,
+        progress: &dyn Progress,
+    ) -> Result<GpuImage, GpuError> {
+        let Some((last, earlier)) = samples.split_last() else {
+            return self.render_image(scene, settings, progress);
+        };
+        let geometry = Geometry::new(scene, settings);
+        assert!(
+            samples
+                .iter()
+                .all(|s| Geometry::new(s, settings) == geometry),
+            "alle Szenen brauchen denselben Filter"
+        );
+        let image_bytes = self.image_bytes(settings)?;
+        let start = Instant::now();
+        let total = settings.total_iterations();
+        let n = samples.len() as u64;
+        let until = |k: u64| total * k / n;
+        // `Option<Histogram>`: vor der ersten Szene gibt es noch keins.
+        let mut histogram: Option<Histogram> = None;
+        let mut iterations = 0;
+        for (k, sample) in earlier.iter().enumerate() {
+            let k = k as u64;
+            let run = self.chaos_game(
+                sample,
+                settings,
+                histogram.as_ref(),
+                until(k),
+                until(k + 1),
+                progress,
+            )?;
+            iterations += run.iterations;
+            let cells = self.read_histogram(&run.gpu, &run.bands)?;
+            histogram = Some(Histogram {
+                width: run.bands.width,
+                height: run.bands.height,
+                cells,
+            });
+        }
+        // Die letzte Szene bleibt auf der Karte und geht direkt weiter in die
+        // Nachbearbeitung.
+        let mut run = self.chaos_game(
+            last,
+            settings,
+            histogram.as_ref(),
+            until(n - 1),
+            total,
+            progress,
+        )?;
+        run.iterations += iterations;
+        if run.iterations < total {
+            return Err(GpuError::Cancelled);
+        }
+        let chaos_seconds = start.elapsed().as_secs_f64();
+        self.finish(scene, settings, run, chaos_seconds, image_bytes, progress)
+    }
+
     /// Rechnet einen Checkpoint auf der GPU weiter, bis `until` Iterationen
     /// erreicht sind (oder abgebrochen wird), und liest das Histogramm zurück.
     pub fn advance(

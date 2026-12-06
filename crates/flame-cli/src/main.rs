@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 use flame_core::Scene;
-use flame_core::animation::Sequence;
+use flame_core::animation::{MotionBlur, Sequence};
 use flame_core::checkpoint::Checkpoint;
 use flame_core::export::{Format, save_image};
 use flame_core::genome;
@@ -135,6 +135,15 @@ struct AnimateArgs {
     /// abgebrochener Lauf einfach fort. Nur für Einzelbilder.
     #[arg(long)]
     skip_existing: bool,
+    /// Bewegungsunschärfe: so viele Zeitpunkte pro Bild (1 = aus). Kostet
+    /// keine Zeit, die Iterationen werden nur aufgeteilt; ab etwa 8 wirkt
+    /// die Bewegung flüssig.
+    #[arg(long, default_value_t = 1)]
+    motion_blur: u32,
+    /// Verschlusszeit für die Bewegungsunschärfe als Anteil eines Bildes
+    /// (0,5 wie beim Film, 1 = bis zum nächsten Bild).
+    #[arg(long, default_value_t = 0.5)]
+    shutter: f64,
     /// Auf der Grafikkarte rendern (wgpu) statt auf der CPU.
     #[arg(long)]
     gpu: bool,
@@ -358,6 +367,13 @@ fn animate_command(args: &AnimateArgs) -> Result<(), String> {
         transition_frames: args.transition_frames,
         closed: args.closed,
     };
+    if args.motion_blur == 0 || !(0.0..=1.0).contains(&args.shutter) {
+        return Err("--motion-blur muss mindestens 1 sein, --shutter zwischen 0 und 1".into());
+    }
+    let blur = MotionBlur {
+        samples: args.motion_blur,
+        shutter: args.shutter,
+    };
     let total = sequence.frame_count(keys.len());
     if total == 0 {
         return Err("keine Bilder: --loop-frames und --transition-frames sind 0".into());
@@ -425,14 +441,16 @@ fn animate_command(args: &AnimateArgs) -> Result<(), String> {
         }
         let start = Instant::now();
         let scene = sequence.frame(&keys, frame);
+        // Ohne Bewegungsunschärfe ist das genau eine Szene, das Bild selbst.
+        let samples = sequence.blurred(&keys, frame, blur);
         let image = match &gpu {
             Some(gpu) => {
-                gpu.render_image(&scene, &settings, &())
+                gpu.render_image_blurred(&scene, &samples, &settings, &())
                     .map_err(|e| e.to_string())?
                     .image
             }
             None => {
-                let out = flame_core::render::render(&scene, &settings);
+                let out = flame_core::render::render_blurred(&samples, &settings, &());
                 flame_core::tonemap::tone_map(&out.histogram, &scene, &settings)
             }
         };

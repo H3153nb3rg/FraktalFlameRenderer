@@ -205,8 +205,16 @@ die Karte nie leerläuft.
   Pixelreihe aufgefüllt. .mp4/.mkv: H.264 mit `-crf`; .mov: ProRes 422 HQ.
   Einen eigenen Encoder einzubauen lohnt nicht, ffmpeg ist überall zu
   haben und besser.
-- Noch offen: Bewegungsunschärfe (flam3 mittelt mehrere Zeitpunkte je
-  Bild), Catmull-Rom-Kurven über mehrere Schlüsselbilder.
+- Bewegungsunschärfe wie flam3 (`temporal_samples`): `Sequence::scene_at`
+  liefert die Szene auch zwischen zwei Bildern, `MotionBlur::times`
+  verteilt Zeitpunkte gleichmäßig über die Verschlusszeit um das Bild.
+  `render::render_blurred` (CPU) und `GpuRenderer::render_image_blurred`
+  rechnen Szene k den k-ten Abschnitt der Iterationen ins gemeinsame
+  Histogramm; `segment_seed` sorgt für eigene Zufallszahlen je Abschnitt.
+  Filter und Tone Mapping kommen vom Bild selbst, damit alle Teile
+  dasselbe Histogramm haben. Auf der GPU wandert das Histogramm zwischen
+  zwei Zeitpunkten einmal in den Hauptspeicher; für Videogrößen billig.
+- Noch offen: Catmull-Rom-Kurven über mehrere Schlüsselbilder.
 
 ## Speicherbedarf (Histogramm, 16 Byte pro Pixel)
 

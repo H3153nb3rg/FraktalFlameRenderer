@@ -289,6 +289,55 @@ fn checkpoint_in_pieces() {
     assert!(c.within_tolerance(), "{c:?}");
 }
 
+/// Bewegungsunschärfe auf der GPU: Mit nur einem Zeitpunkt genau das
+/// normale Bild, mit mehreren dasselbe wie auf der CPU (bis aufs Rauschen).
+#[test]
+fn motion_blur_matches_the_cpu() {
+    use flame_core::animation::{MotionBlur, Sequence};
+
+    let _gpu_lock = exclusive_gpu();
+    let Ok(gpu) = GpuRenderer::new() else {
+        eprintln!("Übersprungen: keine Grafikkarte");
+        return;
+    };
+    let keys = [load_scene(&workspace().join("examples/spiral.flame"))];
+    let settings = flame_core::render::RenderSettings {
+        quality: 1000.0,
+        ..reference_settings()
+    };
+    let sequence = Sequence {
+        loop_frames: 24,
+        transition_frames: 0,
+        closed: true,
+    };
+    let scene = sequence.frame(&keys, 5);
+
+    let single = sequence.blurred(&keys, 5, MotionBlur::default());
+    let blurred_once = gpu
+        .render_image_blurred(&scene, &single, &settings, &())
+        .unwrap()
+        .image;
+    let plain = gpu.render_image(&scene, &settings, &()).unwrap().image;
+    assert!(blurred_once == plain, "ein Zeitpunkt ändert das Bild");
+
+    let blur = MotionBlur {
+        samples: 6,
+        shutter: 1.0,
+    };
+    let samples = sequence.blurred(&keys, 5, blur);
+    let image = gpu
+        .render_image_blurred(&scene, &samples, &settings, &())
+        .unwrap()
+        .image;
+    let out = flame_core::render::render_blurred(&samples, &settings, &());
+    let cpu = flame_core::tonemap::tone_map(&out.histogram, &scene, &settings);
+    let c = compare(&image, &cpu);
+    assert!(c.within_tolerance(), "{c:?}");
+    // Und die Unschärfe ist wirklich zu sehen.
+    let sharp = compare(&image, &plain);
+    assert!(!sharp.within_tolerance(), "keine Unschärfe: {sharp:?}");
+}
+
 /// Abbrechen liefert `Cancelled`, beim Checkpoint bleibt der Teil erhalten.
 #[test]
 fn cancel_on_the_gpu() {
