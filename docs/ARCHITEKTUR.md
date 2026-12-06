@@ -213,7 +213,7 @@ die Karte nie leerläuft.
 - Drehung wie flam3: Der lineare Teil jeder Pre-Affine wird mit einer
   Drehung multipliziert, die Verschiebung bleibt. Nach 360° ist die Szene
   wieder dieselbe, die Schleife nahtlos.
-- `align` bringt zwei Szenen auf denselben Aufbau: fehlende Transformationen
+- `align_all` (für zwei Szenen `align`) bringt Szenen auf denselben Aufbau: fehlende Transformationen
   als Kopie mit Gewicht 0, fehlende Variationen mit Gewicht 0 (Parameter
   vom Gegenstück), verschiedene Symmetrie als ausgeschriebene
   Transformationen, ein fehlender Final Transform als `linear`, Xaos mit 1.
@@ -221,6 +221,17 @@ die Karte nie leerläuft.
   (geometrisch), Verschiebung geradlinig; Kamerabreite geometrisch;
   Paletten in RGB (flam3 nimmt meist HSV); alles andere geradlinig. Der
   Übergang läuft mit 3t² − 2t³ weich an und aus.
+- `blend` mischt beliebig viele Szenen mit Gewichten (Σ = 1) nach denselben
+  Regeln; Winkel werden dafür nacheinander „abgewickelt“ (jeder höchstens π
+  vom vorigen). `interpolate` ist `blend` mit [1 − t, t]. `Curve::CatmullRom`
+  nimmt für den Übergang i → i+1 auch i−1 und i+2 dazu, mit den Gewichten
+  aus `catmull_rom(t)`, dieselben wie in flam3 (`interpolate_catmull_rom`
+  in `interpolation.c`). Am Rand einer offenen Animation steht das
+  Randbild doppelt. Negative Gewichte lassen Werte kurz überschießen; was
+  Grenzen hat (Farbe, Deckkraft, Gewicht ≥ 0), wird zurückgeholt. Mit
+  Drehung (`loop_frames` > 0) läuft der Spline-Übergang weiter mit
+  3t² − 2t³, sonst ruckte es an der Grenze zwischen stehender Form und
+  Übergang.
 - Videos (`flame_core::video`): ffmpeg läuft als eigener Prozess und
   bekommt die Bilder als rohes 16-Bit-RGB (`rgb48le`) über seine
   Standardeingabe. Umrechnung nach BT.709, ungerade Größen werden um eine
@@ -237,7 +248,8 @@ die Karte nie leerläuft.
   dasselbe Histogramm haben. Auf der GPU wandert das Histogramm zwischen
   zwei Zeitpunkten einmal in den Hauptspeicher; für Videogrößen billig.
 - `Animation` ist die Datei dazu: Schlüsselbilder plus `loop_frames`,
-  `transition_frames`, `closed`, `fps`, `motion_blur`, `shutter` als JSON.
+  `transition_frames`, `closed`, `curve`, `fps`, `motion_blur`, `shutter`
+  als JSON. Fehlt `curve` (ältere Dateien), gilt `smooth`.
   Der Editor speichert sie, `flame-cli animate` erkennt sie am Feld `keys`.
 - Zeitleiste im Editor (`flame-app/src/timeline.rs`): Der Editor bearbeitet
   weiter genau eine Szene, die Zeitleiste hält Kopien als Schlüsselbilder.
@@ -245,7 +257,6 @@ die Karte nie leerläuft.
   `Sequence::frame` des aktuellen Bildes. Beim Abspielen geht es erst
   weiter, wenn die Vorschau das aktuelle Bild gezeigt hat; das Video
   rendert ein eigener Thread mit eigener GPU.
-- Noch offen: Catmull-Rom-Kurven über mehrere Schlüsselbilder.
 
 ## Speicherbedarf (Histogramm, 16 Byte pro Pixel)
 

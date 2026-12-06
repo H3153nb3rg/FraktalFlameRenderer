@@ -198,6 +198,15 @@ das Rauschen weniger flimmert.
 
 ![Ausschnitt einer Animation: Drehung, Übergang, Drehung](docs/animation.jpg)
 
+**Verlauf der Übergänge:** Standard ist `--curve smooth`: Jeder Übergang
+blendet zwei Schlüsselbilder ineinander, fährt weich an und bremst weich
+ab. Die Bewegung hält dabei an jedem Schlüsselbild kurz an. Mit
+`--curve catmull-rom` läuft sie stattdessen als Spline über die Nachbarn
+hinweg ohne Knick und Halt durch alle Schlüsselbilder, am besten mit
+`--loop-frames 0`. Im Editor heißt die Wahl „Verlauf“.
+
+![Eine Zahl der Szene über die Zeit: der Spline läuft gleichmäßig durch die Schlüsselbilder, der bisherige Übergang macht Treppenstufen](docs/kurven.png)
+
 **Bewegungsunschärfe:** `--motion-blur 8` rendert pro Bild acht Zeitpunkte
 in dasselbe Histogramm, wie eine Kamera mit offenem Verschluss. Schnelle
 Teile verschmieren, die Bewegung wirkt im Video flüssiger. Das kostet keine
@@ -249,7 +258,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 3. Editor mit egui
 4. Druck: 360/720 ppi, 16-Bit-TIFF mit ICC-Profil, Checkpoints (fertig)
 5. Ausbau der Variationen (Portierung aus Fractorium und flam3); alle 99 aus flam3 sind da
-6. Animation und MP4-Export: Überblenden und Drehen als Bildfolge ist da, ebenso Videos direkt über ffmpeg, Bewegungsunschärfe und eine Zeitleiste im Editor; offen sind noch weichere Kurven über mehrere Schlüsselbilder (Catmull-Rom)
+6. Animation und MP4-Export: Überblenden und Drehen als Bildfolge ist da, ebenso Videos direkt über ffmpeg, Bewegungsunschärfe, eine Zeitleiste im Editor und Catmull-Rom-Kurven über mehrere Schlüsselbilder
 
 ## Lizenz
 
