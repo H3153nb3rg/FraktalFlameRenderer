@@ -9,7 +9,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::rng::Rng;
-use crate::{Affine, Point, WeightedVariation};
+use crate::{Affine, Point, Variation, WeightedVariation};
 
 /// Aktuelle Version des JSON-Szenenformats.
 pub const FORMAT_VERSION: u32 = 1;
@@ -38,7 +38,14 @@ impl Transform {
     /// Wendet die Transformation auf einen Punkt an. `rng` brauchen nur
     /// Variationen mit Zufall (z. B. `julia`, `blur`).
     pub fn apply(&self, p: Point, rng: &mut Rng) -> Point {
-        let q = self.pre.apply(p);
+        let mut q = self.pre.apply(p);
+        // `pre_blur` ist keine gewöhnliche Variation: Wie in flam3 verwackelt
+        // sie den Punkt, bevor die anderen Variationen ihn sehen.
+        for v in &self.variations {
+            if v.kind == Variation::PreBlur {
+                q = q + v.pre_blur(rng);
+            }
+        }
         // Die Summe aller Variationen. `fold` geht die Liste durch und trägt
         // dabei einen Wert (hier die Summe) von Element zu Element weiter.
         let sum = self

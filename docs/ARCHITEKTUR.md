@@ -72,16 +72,23 @@ Kurzfassung des Konzepts vom 4.12.2026.
   daraus c, f usw.) und den Zufallsgenerator der Kette (`julia`, `blur`,
   `noise`, …). Ergebnis ist der fertig gewichtete Beitrag, weil arch, rays,
   blade, secant2 und twintrian das Gewicht wie in flam3 in der Formel
-  benutzen; ebenso radial_blur, lazysusan und loonie.
+  benutzen; ebenso radial_blur, lazysusan, loonie, scry, whorl und flux.
+- `pre_blur` ist keine gewöhnliche Variation: `Transform::apply` (und
+  `apply_xform` im Shader) verschiebt damit den Punkt nach der Pre-Affine,
+  bevor die anderen Variationen ihn sehen; ihr eigener Beitrag ist 0.
 - Eigene Parameter (z. B. `julian`: power, dist) stehen in
   `WeightedVariation::params`, einem festen Array mit `MAX_PARAMS` = 8
-  Plätzen (super_shape braucht 6, mobius später 8); Namen und Standardwerte liefert `Variation::params`. In JSON
+  Plätzen (super_shape braucht 6, mobius 8); Namen und Standardwerte liefert `Variation::params`. In JSON
   stehen sie mit Namen (`"params": {"power": 3}`), beim flam3-Import kommen
   sie aus Attributen wie `julian_power`. Auf der GPU hat jede Variation
   dafür acht f32 (40 Byte je Eintrag).
 - Test `values_match_flam3`: Werte für einen Punkt, unabhängig in Python
   nachgerechnet. Test `every_variation_matches_the_cpu`: jede Variation in
   einer kleinen Szene auf GPU und CPU, Vergleich wie bei den Referenzbildern.
+- Im Shader stehen die Variationen in mehreren `switch`-Blöcken
+  (`apply_variation`, `unweighted`, `unweighted_rest`). lavapipe, mit dem die
+  Tests laufen, rechnet in einem `switch` mit mehr als etwa 75 Fällen die
+  hinteren falsch; neue Variationen kommen deshalb in einen kleineren Block.
 - Die GPU schwingt jeden Thread beim ersten Start 100 statt 20 Schritte ein.
   Bei 64 Ki Threads macht ein Thread in kleinen Bildern nur wenige Dutzend
   Schritte; langsam einschwingende Szenen (z. B. `spiral`) bekamen sonst

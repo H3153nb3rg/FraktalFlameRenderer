@@ -123,6 +123,38 @@ pub enum Variation {
     Lazysusan,
     Loonie,
     Waves2,
+    // Die dritte Runde: der Rest aus flam3 (Nummern 67 bis 98).
+    PreBlur,
+    Modulus,
+    Oscilloscope,
+    Polar2,
+    Popcorn2,
+    Scry,
+    Separation,
+    Split,
+    Splits,
+    Stripes,
+    Wedge,
+    WedgeJulia,
+    WedgeSph,
+    Whorl,
+    Exp,
+    Log,
+    Sin,
+    Cos,
+    Tan,
+    Sec,
+    Csc,
+    Cot,
+    Sinh,
+    Cosh,
+    Tanh,
+    Sech,
+    Csch,
+    Coth,
+    Auger,
+    Flux,
+    Mobius,
 }
 
 impl Variation {
@@ -197,11 +229,42 @@ impl Variation {
             Self::Lazysusan => "lazysusan",
             Self::Loonie => "loonie",
             Self::Waves2 => "waves2",
+            Self::PreBlur => "pre_blur",
+            Self::Modulus => "modulus",
+            Self::Oscilloscope => "oscilloscope",
+            Self::Polar2 => "polar2",
+            Self::Popcorn2 => "popcorn2",
+            Self::Scry => "scry",
+            Self::Separation => "separation",
+            Self::Split => "split",
+            Self::Splits => "splits",
+            Self::Stripes => "stripes",
+            Self::Wedge => "wedge",
+            Self::WedgeJulia => "wedge_julia",
+            Self::WedgeSph => "wedge_sph",
+            Self::Whorl => "whorl",
+            Self::Exp => "exp",
+            Self::Log => "log",
+            Self::Sin => "sin",
+            Self::Cos => "cos",
+            Self::Tan => "tan",
+            Self::Sec => "sec",
+            Self::Csc => "csc",
+            Self::Cot => "cot",
+            Self::Sinh => "sinh",
+            Self::Cosh => "cosh",
+            Self::Tanh => "tanh",
+            Self::Sech => "sech",
+            Self::Csch => "csch",
+            Self::Coth => "coth",
+            Self::Auger => "auger",
+            Self::Flux => "flux",
+            Self::Mobius => "mobius",
         }
     }
 
     /// Alle Variationen, die dieser Renderer bereits kann.
-    pub const ALL: [Self; 68] = [
+    pub const ALL: [Self; 99] = [
         Self::Linear,
         Self::Sinusoidal,
         Self::Spherical,
@@ -270,12 +333,47 @@ impl Variation {
         Self::Lazysusan,
         Self::Loonie,
         Self::Waves2,
+        Self::PreBlur,
+        Self::Modulus,
+        Self::Oscilloscope,
+        Self::Polar2,
+        Self::Popcorn2,
+        Self::Scry,
+        Self::Separation,
+        Self::Split,
+        Self::Splits,
+        Self::Stripes,
+        Self::Wedge,
+        Self::WedgeJulia,
+        Self::WedgeSph,
+        Self::Whorl,
+        Self::Exp,
+        Self::Log,
+        Self::Sin,
+        Self::Cos,
+        Self::Tan,
+        Self::Sec,
+        Self::Csc,
+        Self::Cot,
+        Self::Sinh,
+        Self::Cosh,
+        Self::Tanh,
+        Self::Sech,
+        Self::Csch,
+        Self::Coth,
+        Self::Auger,
+        Self::Flux,
+        Self::Mobius,
     ];
 
     /// Die eigenen Parameter der Variation, meist keine. Namen wie in flam3
     /// ohne Präfix: `julian_power` heißt hier `power`. Standardwerte wie in
-    /// flam3; nur `perspective` bekommt `dist` = 1 statt 0, weil 0 durch
-    /// null teilt (Dateien aus flam3 enthalten den Wert immer).
+    /// flam3, mit ein paar Ausnahmen, deren flam3-Standard nichts
+    /// Sinnvolles zeigt (Dateien aus flam3 enthalten die Werte ohnehin):
+    /// `perspective` bekommt `dist` = 1 statt 0, weil 0 durch null teilt;
+    /// `modulus` x = y = 1 und `mobius` a = d = 1 statt 0, damit beide im
+    /// Editor erst einmal wie `linear` aussehen; `wedge_julia` `dist` = 1
+    /// wie bei `julian`.
     pub fn params(self) -> &'static [Param] {
         // `const fn` und `const { … }` bauen die Tabellen schon beim
         // Kompilieren. Nur dadurch darf die Funktion eine Referenz darauf
@@ -353,6 +451,77 @@ impl Variation {
                         p("scalex", 0.0),
                         p("freqy", 0.0),
                         p("scaley", 0.0),
+                    ]
+                }
+            }
+            Self::Modulus => const { &[p("x", 1.0), p("y", 1.0)] },
+            Self::Oscilloscope => {
+                const {
+                    &[
+                        p("separation", 1.0),
+                        p("frequency", PI),
+                        p("amplitude", 1.0),
+                        p("damping", 0.0),
+                    ]
+                }
+            }
+            Self::Popcorn2 => const { &[p("x", 0.0), p("y", 0.0), p("c", 0.0)] },
+            Self::Separation => {
+                const {
+                    &[
+                        p("x", 0.0),
+                        p("xinside", 0.0),
+                        p("y", 0.0),
+                        p("yinside", 0.0),
+                    ]
+                }
+            }
+            Self::Split => const { &[p("xsize", 0.0), p("ysize", 0.0)] },
+            Self::Splits => const { &[p("x", 0.0), p("y", 0.0)] },
+            Self::Stripes => const { &[p("space", 0.0), p("warp", 0.0)] },
+            Self::Wedge | Self::WedgeSph => {
+                const {
+                    &[
+                        p("angle", 0.0),
+                        p("hole", 0.0),
+                        p("count", 1.0),
+                        p("swirl", 0.0),
+                    ]
+                }
+            }
+            Self::WedgeJulia => {
+                const {
+                    &[
+                        p("angle", 0.0),
+                        p("count", 1.0),
+                        p("power", 1.0),
+                        p("dist", 1.0),
+                    ]
+                }
+            }
+            Self::Whorl => const { &[p("inside", 0.0), p("outside", 0.0)] },
+            Self::Auger => {
+                const {
+                    &[
+                        p("freq", 1.0),
+                        p("weight", 0.5),
+                        p("sym", 0.0),
+                        p("scale", 1.0),
+                    ]
+                }
+            }
+            Self::Flux => const { &[p("spread", 0.0)] },
+            Self::Mobius => {
+                const {
+                    &[
+                        p("re_a", 1.0),
+                        p("im_a", 0.0),
+                        p("re_b", 0.0),
+                        p("im_b", 0.0),
+                        p("re_c", 0.0),
+                        p("im_c", 0.0),
+                        p("re_d", 1.0),
+                        p("im_d", 0.0),
                     ]
                 }
             }
@@ -878,6 +1047,161 @@ impl WeightedVariation {
                 )
             }
 
+            // Die dritte Runde. pre_blur verschiebt den Punkt *vor* allen
+            // Variationen, siehe `pre_blur` unten; hier trägt sie nichts bei.
+            // 67
+            Variation::PreBlur => return Point::ORIGIN,
+            // 68: faltet die Ebene in das Rechteck [-x, x] × [-y, y] zurück.
+            Variation::Modulus => {
+                let [mx, my, ..] = self.params;
+                Point::new(modulus(x, mx), modulus(y, my))
+            }
+            // 69: spiegelt y innerhalb einer (gedämpften) Kosinuswelle.
+            Variation::Oscilloscope => {
+                let [separation, frequency, amplitude, damping, ..] = self.params;
+                let wave = (2.0 * PI * frequency * x).cos();
+                let envelope = if damping == 0.0 {
+                    amplitude
+                } else {
+                    amplitude * (-x.abs() * damping).exp()
+                };
+                let t = envelope * wave + separation;
+                if y.abs() <= t { Point::new(x, -y) } else { p }
+            }
+            // 70: polar mit logarithmischem Abstand. θ wie in flam3 als
+            // atan2(x, y).
+            Variation::Polar2 => {
+                Point::new(x.atan2(y), 0.5 * (p.norm_sqr() + EPS).ln()) * (1.0 / PI)
+            }
+            // 71: popcorn mit eigenen Parametern statt Werten aus der Affine.
+            Variation::Popcorn2 => {
+                let [px, py, c, ..] = self.params;
+                Point::new(x + px * (y * c).tan().sin(), y + py * (x * c).tan().sin())
+            }
+            // 73: schiebt die Halbebenen auseinander.
+            Variation::Separation => {
+                let [sx, sxi, sy, syi, ..] = self.params;
+                let part = |t: f64, s: f64, inside: f64| {
+                    let h = (t * t + s * s).sqrt();
+                    if t > 0.0 {
+                        h - t * inside
+                    } else {
+                        -(h + t * inside)
+                    }
+                };
+                Point::new(part(x, sx, sxi), part(y, sy, syi))
+            }
+            // 74: spiegelt in Streifen, je nach Vorzeichen eines Kosinus.
+            Variation::Split => {
+                let [xsize, ysize, ..] = self.params;
+                let nx = if (y * ysize * PI).cos() >= 0.0 { x } else { -x };
+                let ny = if (x * xsize * PI).cos() >= 0.0 { y } else { -y };
+                Point::new(nx, ny)
+            }
+            // 75: schiebt die vier Quadranten auseinander.
+            Variation::Splits => {
+                let [sx, sy, ..] = self.params;
+                let apart = |t: f64, s: f64| if t >= 0.0 { t + s } else { t - s };
+                Point::new(apart(x, sx), apart(y, sy))
+            }
+            // 76: Streifen: x rückt zur nächsten ganzen Zahl, y biegt sich.
+            Variation::Stripes => {
+                let [space, warp, ..] = self.params;
+                let round = (x + 0.5).floor();
+                let offset = x - round;
+                Point::new(offset * (1.0 - space) + round, y + offset * offset * warp)
+            }
+            // 77 und 79: schneidet die Ebene in Keile und schiebt sie
+            // auseinander; wedge_sph mit 1/r statt r (wie spherical).
+            Variation::Wedge | Variation::WedgeSph => {
+                let [angle, hole, count, swirl, ..] = self.params;
+                let r = if self.kind == Variation::Wedge {
+                    p.norm()
+                } else {
+                    1.0 / (p.norm() + FLAM3_EPS)
+                };
+                let a = y.atan2(x) + swirl * r;
+                let c = ((count * a + PI) / (2.0 * PI)).floor();
+                let comp = 1.0 - angle * count / (2.0 * PI);
+                let (s, co) = (a * comp + c * angle).sin_cos();
+                Point::new(co, s) * (r + hole)
+            }
+            // 78: julian, deren Äste zusätzlich in Keile geschnitten werden.
+            Variation::WedgeJulia => {
+                let [angle, count, power, dist, ..] = self.params;
+                let power = if power == 0.0 { 1.0 } else { power };
+                let r = p.norm_sqr().powf(dist / power / 2.0);
+                // Ein zufälliger Ast: ganze Zahl in [0, |power|).
+                let branch = (power.abs() * rng.next_f64()).floor();
+                let a = (y.atan2(x) + 2.0 * PI * branch) / power;
+                let c = ((count * a + PI) / (2.0 * PI)).floor();
+                let cf = 1.0 - angle * count / (2.0 * PI);
+                let (s, co) = (a * cf + c * angle).sin_cos();
+                Point::new(co, s) * r
+            }
+            // 82 bis 95: komplexe Funktionen von z = x + iy (von cothe). Wo
+            // flam3 durch null teilen kann (csc, cot, csch, coth im
+            // Ursprung), steht `+ EPS` im Nenner.
+            Variation::Exp => {
+                let (s, c) = y.sin_cos();
+                Point::new(c, s) * x.exp()
+            }
+            Variation::Log => Point::new(0.5 * (p.norm_sqr() + EPS).ln(), y.atan2(x)),
+            Variation::Sin => Point::new(x.sin() * y.cosh(), x.cos() * y.sinh()),
+            Variation::Cos => Point::new(x.cos() * y.cosh(), -x.sin() * y.sinh()),
+            Variation::Tan => {
+                let den = 1.0 / ((2.0 * x).cos() + (2.0 * y).cosh());
+                Point::new((2.0 * x).sin(), (2.0 * y).sinh()) * den
+            }
+            Variation::Sec => {
+                let den = 2.0 / ((2.0 * x).cos() + (2.0 * y).cosh());
+                Point::new(x.cos() * y.cosh(), x.sin() * y.sinh()) * den
+            }
+            Variation::Csc => {
+                let den = 2.0 / ((2.0 * y).cosh() - (2.0 * x).cos() + EPS);
+                Point::new(x.sin() * y.cosh(), -x.cos() * y.sinh()) * den
+            }
+            Variation::Cot => {
+                let den = 1.0 / ((2.0 * y).cosh() - (2.0 * x).cos() + EPS);
+                Point::new((2.0 * x).sin(), -(2.0 * y).sinh()) * den
+            }
+            Variation::Sinh => Point::new(x.sinh() * y.cos(), x.cosh() * y.sin()),
+            Variation::Cosh => Point::new(x.cosh() * y.cos(), x.sinh() * y.sin()),
+            Variation::Tanh => {
+                let den = 1.0 / ((2.0 * y).cos() + (2.0 * x).cosh());
+                Point::new((2.0 * x).sinh(), (2.0 * y).sin()) * den
+            }
+            Variation::Sech => {
+                let den = 2.0 / ((2.0 * y).cos() + (2.0 * x).cosh());
+                Point::new(y.cos() * x.cosh(), -y.sin() * x.sinh()) * den
+            }
+            Variation::Csch => {
+                let den = 2.0 / ((2.0 * x).cosh() - (2.0 * y).cos() + EPS);
+                Point::new(x.sinh() * y.cos(), -x.cosh() * y.sin()) * den
+            }
+            Variation::Coth => {
+                let den = 1.0 / ((2.0 * x).cosh() - (2.0 * y).cos() + EPS);
+                Point::new((2.0 * x).sinh(), (2.0 * y).sin()) * den
+            }
+            // 96: Bohrer-Wellen (von Xyrus01).
+            Variation::Auger => {
+                let [freq, aw, sym, scale, ..] = self.params;
+                let s = (freq * x).sin();
+                let t = (freq * y).sin();
+                let dy = y + aw * (scale * s / 2.0 + y.abs() * s);
+                let dx = x + aw * (scale * t / 2.0 + x.abs() * t);
+                Point::new(x + sym * (dx - x), dy)
+            }
+            // 98: Möbius-Transformation (a·z + b) / (c·z + d) mit komplexen
+            // a, b, c, d (von eralex).
+            Variation::Mobius => {
+                let [re_a, im_a, re_b, im_b, re_c, im_c, re_d, im_d] = self.params;
+                let u = Point::new(re_a * x - im_a * y + re_b, re_a * y + im_a * x + im_b);
+                let v = Point::new(re_c * x - im_c * y + re_d, re_c * y + im_c * x + im_d);
+                let rad = 1.0 / (v.norm_sqr() + EPS);
+                Point::new(u.x * v.x + u.y * v.y, u.y * v.x - u.x * v.y) * rad
+            }
+
             // Ab hier steckt das Gewicht in der Formel (siehe oben).
             // 41
             Variation::Arch => {
@@ -946,8 +1270,47 @@ impl WeightedVariation {
                 }
                 return p * w;
             }
+            // 72: wie spherical, aber mit 1/w statt 1 im Nenner; flam3
+            // multipliziert das Ergebnis nicht mit w. `+ EPS` nur für den
+            // Ursprung.
+            Variation::Scry => {
+                let t = p.norm_sqr();
+                let r = 1.0 / (t.sqrt() * (t + 1.0 / (w + FLAM3_EPS)) + EPS);
+                return p * r;
+            }
+            // 80: Wirbel, der zum Kreis mit Radius w hin immer stärker dreht.
+            Variation::Whorl => {
+                let [inside, outside, ..] = self.params;
+                let r = p.norm();
+                let twist = if r < w { inside } else { outside };
+                let (s, c) = (y.atan2(x) + twist / (w - r)).sin_cos();
+                return Point::new(c, s) * (w * r);
+            }
+            // 97: Feldlinien zwischen zwei Polen bei x = ±w (von meckie).
+            Variation::Flux => {
+                let [spread, ..] = self.params;
+                let xpw = x + w;
+                let xmw = x - w;
+                let ratio = (y * y + xpw * xpw).sqrt() / ((y * y + xmw * xmw).sqrt() + EPS);
+                let avgr = w * (2.0 + spread) * ratio.sqrt();
+                let avga = (y.atan2(xmw) - y.atan2(xpw)) * 0.5;
+                let (s, c) = avga.sin_cos();
+                return Point::new(c, s) * avgr;
+            }
         };
         unweighted * w
+    }
+}
+
+impl WeightedVariation {
+    /// 67, `pre_blur`: eine zufällige Verschiebung des Punkts, bevor die
+    /// Variationen der Transformation ihn sehen (siehe
+    /// [`crate::Transform::apply`]). Abstand ungefähr normalverteilt (Summe
+    /// von vier Zufallszahlen) mit Breite w, Richtung gleichverteilt.
+    pub fn pre_blur(&self, rng: &mut Rng) -> Point {
+        let g: f64 = (0..4).map(|_| rng.next_f64()).sum::<f64>() - 2.0;
+        let (s, c) = (rng.next_f64() * 2.0 * PI).sin_cos();
+        Point::new(c, s) * (self.weight * g)
     }
 }
 
@@ -1005,6 +1368,21 @@ impl TryFrom<StoredVariation> for WeightedVariation {
 fn whole_power(power: f64) -> f64 {
     let n = power.round();
     if n == 0.0 { 1.0 } else { n }
+}
+
+/// Eine Koordinate von `modulus`: faltet `t` in [-m, m] zurück. `%` auf
+/// f64 rechnet wie `fmod` in C (Rest mit dem Vorzeichen von `t`). m = 0
+/// ergäbe in flam3 NaN; der Grenzwert für m → 0 ist 0.
+fn modulus(t: f64, m: f64) -> f64 {
+    if m == 0.0 {
+        0.0
+    } else if t > m {
+        -m + (t + m) % (2.0 * m)
+    } else if t < -m {
+        m - (m - t) % (2.0 * m)
+    } else {
+        t
+    }
 }
 
 #[cfg(test)]
@@ -1309,6 +1687,189 @@ mod tests {
         );
     }
 
+    /// Die dritte Runde aus flam3 (modulus bis mobius), Werte wieder
+    /// unabhängig in Python mit den Formeln aus `variations.c` nachgerechnet.
+    /// wedge_julia mit power 1 hat nur einen Ast und damit keinen Zufall.
+    #[test]
+    fn third_batch_matches_flam3() {
+        type Case = (Variation, &'static [f64], (f64, f64), f64, f64);
+        let cases: [Case; 28] = [
+            (
+                Variation::Modulus,
+                &[0.25, 0.6],
+                (0.7, -0.9),
+                0.2000000,
+                0.3000000,
+            ),
+            (
+                Variation::Oscilloscope,
+                &[1.0, 1.0, 1.2, 0.4],
+                (0.3, 0.4),
+                0.3000000,
+                -0.4000000,
+            ),
+            (
+                Variation::Oscilloscope,
+                &[0.1, 1.0, 0.2, 0.0],
+                (0.3, 0.4),
+                0.3000000,
+                0.4000000,
+            ),
+            (Variation::Polar2, &[], (0.3, 0.4), 0.2048328, -0.2206356),
+            (
+                Variation::Popcorn2,
+                &[0.1, 0.15, 2.0],
+                (0.3, 0.4),
+                0.3857113,
+                0.4948006,
+            ),
+            (
+                Variation::Separation,
+                &[0.3, 0.2, 0.4, -0.3],
+                (0.3, -0.4),
+                0.3642641,
+                -0.6856854,
+            ),
+            (
+                Variation::Split,
+                &[0.6, -0.4],
+                (0.9, 0.4),
+                0.9000000,
+                -0.4000000,
+            ),
+            (
+                Variation::Splits,
+                &[0.2, -0.3],
+                (0.3, -0.4),
+                0.5000000,
+                -0.1000000,
+            ),
+            (
+                Variation::Stripes,
+                &[0.4, 2.0],
+                (1.3, 0.4),
+                1.1800000,
+                0.5800000,
+            ),
+            (
+                Variation::Wedge,
+                &[0.6, 0.1, 3.0, 0.3],
+                (0.3, 0.4),
+                0.1204500,
+                0.5877855,
+            ),
+            (
+                Variation::WedgeSph,
+                &[0.6, 0.1, 3.0, 0.3],
+                (0.3, 0.4),
+                -0.2492294,
+                2.0851582,
+            ),
+            (
+                Variation::WedgeJulia,
+                &[0.5, 2.0, 1.0, 1.0],
+                (0.3, 0.4),
+                0.3555582,
+                0.3515372,
+            ),
+            (Variation::Exp, &[], (0.3, 0.4), 1.2433023, 0.5256598),
+            // ln(0,5) = -ln 2, weil |z|² = 0,25
+            (
+                Variation::Log,
+                &[],
+                (0.3, 0.4),
+                -std::f64::consts::LN_2,
+                0.9272952,
+            ),
+            (Variation::Sin, &[], (0.3, 0.4), 0.3194787, 0.3924067),
+            (Variation::Cos, &[], (0.3, 0.4), 1.0327879, -0.1213856),
+            (Variation::Tan, &[], (0.3, 0.4), 0.2610737, 0.4106335),
+            (Variation::Sec, &[], (0.3, 0.4), 0.9550601, 0.1122501),
+            (Variation::Csc, &[], (0.3, 0.4), 1.2477217, -1.5325413),
+            (Variation::Cot, &[], (0.3, 0.4), 1.1026034, -1.7342455),
+            (Variation::Sinh, &[], (0.3, 0.4), 0.2804818, 0.4070740),
+            (Variation::Cosh, &[], (0.3, 0.4), 0.9628205, 0.1185858),
+            (Variation::Tanh, &[], (0.3, 0.4), 0.3382547, 0.3811321),
+            (Variation::Sech, &[], (0.3, 0.4), 1.0230952, -0.1260095),
+            (Variation::Csch, &[], (0.3, 0.4), 1.1477315, -1.6657469),
+            (Variation::Coth, &[], (0.3, 0.4), 1.3025933, 1.4677107),
+            (
+                Variation::Auger,
+                &[3.0, 0.7, 0.5, 0.6],
+                (0.3, -0.4),
+                0.1042718,
+                -0.0161698,
+            ),
+            (
+                Variation::Mobius,
+                &[0.8, 0.2, 0.1, -0.3, 0.3, 0.1, 1.0, 0.2],
+                (0.3, 0.4),
+                0.2457143,
+                -0.0057143,
+            ),
+        ];
+        for (kind, params, (px, py), x, y) in cases {
+            let q = with_params(kind, params).apply(
+                Point::new(px, py),
+                &Affine::IDENTITY,
+                &mut Rng::new(1),
+            );
+            assert!(
+                (q.x - x).abs() < 1e-6 && (q.y - y).abs() < 1e-6,
+                "{} {params:?}: ({}, {}) statt ({x}, {y})",
+                kind.name(),
+                q.x,
+                q.y
+            );
+        }
+        // Variationen mit dem Gewicht in der Formel, an (0,3; 0,4).
+        let weighted = |kind: Variation, params: &[f64], w: f64| {
+            let mut v = with_params(kind, params);
+            v.weight = w;
+            v.apply(Point::new(0.3, 0.4), &Affine::IDENTITY, &mut Rng::new(1))
+        };
+        let close = |q: Point, x: f64, y: f64| (q.x - x).abs() < 1e-6 && (q.y - y).abs() < 1e-6;
+        let q = weighted(Variation::Scry, &[], 0.5);
+        assert!(close(q, 0.2666667, 0.3555556), "scry {q:?}");
+        // whorl innerhalb (r = 0,5 < w) und außerhalb des Kreises
+        let q = weighted(Variation::Whorl, &[0.4, 0.2], 0.7);
+        assert!(close(q, -0.3419941, 0.0744313), "whorl innen {q:?}");
+        let q = weighted(Variation::Whorl, &[0.4, 0.2], 0.3);
+        assert!(close(q, 0.1496037, -0.0108961), "whorl außen {q:?}");
+        let q = weighted(Variation::Flux, &[0.7], 0.6);
+        assert!(close(q, 1.4168155, 1.7782301), "flux {q:?}");
+    }
+
+    /// pre_blur trägt selbst nichts bei, verschiebt aber den Eingang der
+    /// anderen Variationen, im Mittel um nichts und höchstens um 2·w.
+    #[test]
+    fn pre_blur_moves_the_input() {
+        let v = WeightedVariation::new(Variation::PreBlur, 0.3);
+        let mut rng = Rng::new(3);
+        let p = Point::new(0.3, 0.4);
+        assert_eq!(v.apply(p, &Affine::IDENTITY, &mut rng), Point::ORIGIN);
+        let mut sum = Point::ORIGIN;
+        for _ in 0..10_000 {
+            let d = v.pre_blur(&mut rng);
+            assert!(d.norm() <= 2.0 * 0.3);
+            sum = sum + d;
+        }
+        assert!((sum * 1e-4).norm() < 0.01, "{sum:?}");
+        // In einer Transformation: linear allein gibt den verwackelten Punkt.
+        let t = crate::Transform {
+            weight: 1.0,
+            color: 0.0,
+            color_speed: 0.5,
+            opacity: 1.0,
+            pre: Affine::IDENTITY,
+            variations: vec![v, WeightedVariation::new(Variation::Linear, 1.0)],
+            post: None,
+        };
+        let q = t.apply(p, &mut Rng::new(3));
+        let moved = Point::new(q.x - p.x, q.y - p.y).norm();
+        assert!(moved > 0.0 && moved <= 0.6, "{q:?}");
+    }
+
     /// Variationen der zweiten Runde mit Zufall: Statt fester Werte gelten
     /// Grenzen, die aus den Formeln folgen.
     #[test]
@@ -1444,7 +2005,8 @@ mod tests {
         for v in Variation::ALL {
             assert_eq!(Variation::from_name(v.name()), Some(v));
         }
-        assert_eq!(Variation::from_name("wedge"), None);
+        // Eine Plugin-Variation aus Apophysis, die flam3 nicht kennt.
+        assert_eq!(Variation::from_name("hypertile"), None);
         assert_eq!(
             Variation::from_name("gaussian_blur"),
             Some(Variation::GaussianBlur)

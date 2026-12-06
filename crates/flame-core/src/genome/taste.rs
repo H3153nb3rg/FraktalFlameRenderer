@@ -83,7 +83,30 @@ pub fn variation_weight(v: Variation) -> f64 {
         | V::Escher
         | V::Foci
         | V::Lazysusan
-        | V::Waves2 => 1.5,
+        | V::Waves2
+        | V::Modulus
+        | V::Oscilloscope
+        | V::Polar2
+        | V::Popcorn2
+        | V::Separation
+        | V::Split
+        | V::Splits
+        | V::Stripes
+        | V::Wedge
+        | V::WedgeJulia
+        | V::WedgeSph
+        | V::Whorl
+        | V::Exp
+        | V::Log
+        | V::Sin
+        | V::Cos
+        | V::Tan
+        | V::Sinh
+        | V::Cosh
+        | V::Tanh
+        | V::Auger
+        | V::Flux
+        | V::Mobius => 1.5,
         // Zufall oder harte Striche: ergeben meist Nebel. Selten, aber nicht
         // nie, als Würze.
         V::Noise
@@ -100,7 +123,19 @@ pub fn variation_weight(v: Variation) -> f64 {
         | V::Flower
         | V::Conic
         | V::Parabola
-        | V::Loonie => 0.3,
+        | V::Loonie
+        | V::Scry
+        // Die Kehrwerte unter den komplexen Funktionen werfen Punkte nahe
+        // ihrer Pole weit hinaus.
+        | V::Sec
+        | V::Csc
+        | V::Cot
+        | V::Sech
+        | V::Csch
+        | V::Coth => 0.3,
+        // Verwackelt nur den Eingang und trägt selbst nichts bei: allein in
+        // einer Transformation fiele alles auf den Ursprung. Nur von Hand.
+        V::PreBlur => 0.0,
     }
 }
 
@@ -179,6 +214,36 @@ pub fn ranges(v: Variation) -> &'static [Range] {
             }
         }
         Variation::Waves2 => const { &[r(1.0, 6.0), r(0.1, 0.5), r(1.0, 6.0), r(0.1, 0.5)] },
+        // Die dritte Runde, grob nach flam3 `flam3_random`.
+        Variation::Modulus => const { &[r(0.5, 2.0), r(0.5, 2.0)] },
+        Variation::Oscilloscope => const { &[r(0.0, 2.0), r(-PI, PI), r(1.0, 3.0), r(0.0, 1.0)] },
+        Variation::Popcorn2 => const { &[r(0.0, 0.2), r(0.0, 0.2), r(0.0, 5.0)] },
+        Variation::Separation => const { &[r(0.0, 2.0), r(-1.0, 1.0), r(0.0, 2.0), r(-1.0, 1.0)] },
+        Variation::Split | Variation::Splits => const { &[r(-1.0, 1.0), r(-1.0, 1.0)] },
+        Variation::Stripes => const { &[r(0.0, 1.0), r(0.0, 5.0)] },
+        Variation::Wedge | Variation::WedgeSph => {
+            const { &[r(0.0, PI), r(-0.5, 0.5), whole(1.0, 5.0), r(0.0, 1.0)] }
+        }
+        Variation::WedgeJulia => {
+            const { &[r(0.0, PI), whole(1.0, 3.0), whole(2.0, 6.0), r(0.5, 1.5)] }
+        }
+        Variation::Whorl => const { &[r(0.0, 1.0), r(0.0, 1.0)] },
+        Variation::Auger => const { &[whole(1.0, 5.0), r(0.5, 1.0), r(0.0, 1.0), r(0.0, 1.0)] },
+        Variation::Flux => const { &[r(0.5, 1.0)] },
+        Variation::Mobius => {
+            const {
+                &[
+                    r(-1.0, 1.0),
+                    r(-1.0, 1.0),
+                    r(-1.0, 1.0),
+                    r(-1.0, 1.0),
+                    r(-1.0, 1.0),
+                    r(-1.0, 1.0),
+                    r(-1.0, 1.0),
+                    r(-1.0, 1.0),
+                ]
+            }
+        }
         _ => &[],
     }
 }
