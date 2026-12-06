@@ -81,13 +81,16 @@ schon wenige Iterationen ein ruhiges Bild ergeben. Radius und Filter stehen
 in der Szene (`filter`) bzw. in der .flame-Datei und lassen sich mit
 `--estimator-radius` (0 = aus) und `--filter-radius` überschreiben.
 
-Unterstützt werden bisher 47 Variationen aus flam3: linear, sinusoidal,
+Unterstützt werden bisher 68 Variationen aus flam3: linear, sinusoidal,
 spherical, swirl, horseshoe, polar, handkerchief, heart, disc, spiral,
 hyperbolic, diamond, ex, julia, bent, waves, fisheye, popcorn, exponential,
 power, cosine, rings, fan, eyefish, bubble, cylinder, noise, blur,
 gaussian_blur, arch, tangent, square, rays, blade, secant2, twintrian, cross
 und mit eigenen Parametern blob, pdj, fan2, rings2, perspective, julian,
-juliascope, ngon, curl, rectangles.
+juliascope, ngon, curl, rectangles, radial_blur, pie, disc2, super_shape,
+flower, conic, parabola, bent2, bipolar, butterfly, cell, cpow, curve, escher,
+lazysusan, waves2 sowie ohne Parameter boarders, edisc, elliptic, foci, loonie.
+`linear3D` aus Chaotica/Apophysis wird als linear übernommen (z fällt weg).
 Andere Variationen in einer .flame-Datei meldet der Import (`flame-cli info`).
 
 ![Ohne (links) und mit Dichteschätzung (rechts), oben 20, unten 500 Iterationen pro Pixel](examples/dichteschaetzung-vergleich.png)
@@ -223,7 +226,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 2. Vollständiger GPU-Kern mit großem Histogramm, Dichteschätzung, Tonemapping
 3. Editor mit egui
 4. Druck: 360/720 ppi, 16-Bit-TIFF mit ICC-Profil, Checkpoints (fertig)
-5. Ausbau der Variationen (Portierung aus Fractorium und flam3); 47 sind da, darunter die ersten mit eigenen Parametern; als Nächstes weitere aus flam3 (super_shape, disc2, flower, …)
+5. Ausbau der Variationen (Portierung aus Fractorium und flam3); 68 sind da; als Nächstes der Rest aus flam3 (modulus bis mobius, pre_blur)
 6. Animation und MP4-Export: Überblenden und Drehen als Bildfolge ist da, ebenso Videos direkt über ffmpeg, Bewegungsunschärfe und eine Zeitleiste im Editor; offen sind noch weichere Kurven über mehrere Schlüsselbilder (Catmull-Rom)
 
 ## Lizenz

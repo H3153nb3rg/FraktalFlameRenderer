@@ -455,17 +455,35 @@ fn every_variation_matches_the_cpu() {
 /// Parameter für `every_variation_matches_the_cpu`. Die Standardwerte von
 /// flam3 sind teils langweilig (pdj mit lauter Nullen ergibt einen festen
 /// Punkt), deshalb hier Werte, bei denen etwas zu sehen ist.
-fn test_params(v: flame_core::Variation) -> [f64; 4] {
+fn test_params(v: flame_core::Variation) -> [f64; flame_core::variation::MAX_PARAMS] {
     use flame_core::Variation as V;
-    match v {
-        V::Blob => [0.2, 1.5, 3.0, 0.0],
-        V::Pdj => [1.1, -0.7, 2.3, 0.4],
-        V::Fan2 => [0.5, 0.2, 0.0, 0.0],
-        V::Rings2 => [0.3, 0.0, 0.0, 0.0],
-        V::Perspective => [0.4, 2.0, 0.0, 0.0],
-        V::Julian | V::Juliascope => [3.0, 1.0, 0.0, 0.0],
-        V::Curl => [0.6, 0.3, 0.0, 0.0],
-        V::Rectangles => [0.25, 0.15, 0.0, 0.0],
-        _ => flame_core::WeightedVariation::new(v, 1.0).params,
-    }
+    let set: &[f64] = match v {
+        V::Blob => &[0.2, 1.5, 3.0],
+        V::Pdj => &[1.1, -0.7, 2.3, 0.4],
+        V::Fan2 => &[0.5, 0.2],
+        V::Rings2 => &[0.3],
+        V::Perspective => &[0.4, 2.0],
+        V::Julian | V::Juliascope => &[3.0, 1.0],
+        V::Curl => &[0.6, 0.3],
+        V::Rectangles => &[0.25, 0.15],
+        V::RadialBlur => &[0.4],
+        V::Pie => &[6.0, 0.3, 0.5],
+        V::Disc2 => &[0.7, 1.3],
+        V::SuperShape => &[0.1, 5.0, 2.0, 1.5, 0.8, 0.1],
+        V::Flower => &[5.0, 0.1],
+        V::Conic => &[0.7, 0.1],
+        V::Parabola => &[1.0, 1.0],
+        V::Bent2 => &[-0.5, 2.0],
+        V::Bipolar => &[0.3],
+        V::Cell => &[0.3],
+        V::Cpow => &[1.3, 0.4, 3.0],
+        V::Curve => &[0.5, -0.3, 0.8, 1.2],
+        V::Escher => &[0.9],
+        V::Lazysusan => &[0.5, 0.3, 0.7, 0.1, -0.2],
+        V::Waves2 => &[2.0, 0.3, 3.0, 0.2],
+        _ => &[],
+    };
+    let mut params = flame_core::WeightedVariation::new(v, 1.0).params;
+    params[..set.len()].copy_from_slice(set);
+    params
 }

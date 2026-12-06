@@ -65,8 +65,8 @@ struct Variation {
     weight: f32,
     // Eigene Parameter in der Reihenfolge von `Variation::params` in Rust.
     // Ein Array aus f32 statt vec4: Ein vec4 müsste auf 16 Byte ausgerichtet
-    // werden, das Struct würde 32 statt 24 Byte groß.
-    params: array<f32, 4>,
+    // werden, das Struct würde 48 statt 40 Byte groß.
+    params: array<f32, 8>,
 }
 
 struct ThreadState {
@@ -182,6 +182,27 @@ const JULIASCOPE: u32 = 43u;
 const NGON: u32 = 44u;
 const CURL: u32 = 45u;
 const RECTANGLES: u32 = 46u;
+const RADIAL_BLUR: u32 = 47u;
+const PIE: u32 = 48u;
+const DISC2: u32 = 49u;
+const SUPER_SHAPE: u32 = 50u;
+const FLOWER: u32 = 51u;
+const CONIC: u32 = 52u;
+const PARABOLA: u32 = 53u;
+const BENT2: u32 = 54u;
+const BIPOLAR: u32 = 55u;
+const BOARDERS: u32 = 56u;
+const BUTTERFLY: u32 = 57u;
+const CELL: u32 = 58u;
+const CPOW: u32 = 59u;
+const CURVE: u32 = 60u;
+const EDISC: u32 = 61u;
+const ELLIPTIC: u32 = 62u;
+const ESCHER: u32 = 63u;
+const FOCI: u32 = 64u;
+const LAZYSUSAN: u32 = 65u;
+const LOONIE: u32 = 66u;
+const WAVES2: u32 = 67u;
 
 // ---------------------------------------------------------------------------
 // Zufallszahlen: xoshiro128**, die 32-Bit-Schwester des CPU-Generators.
@@ -265,6 +286,32 @@ fn apply_variation(v: Variation, p: vec2<f32>, t: XForm, rng: ptr<function, vec4
             // 1e-30 statt flam3s „bei -∞ nimm -30“: dasselbe Ergebnis.
             let diff = log2(max(s * s, 1e-30)) * 0.30103 + cos(a);
             return (w * x) * vec2(diff, diff - s * PI);
+        }
+        case RADIAL_BLUR: {
+            let spin = sin(v.params[0] * PI / 2.0);
+            let zoom = cos(v.params[0] * PI / 2.0);
+            let g = w * (next_f32(rng) + next_f32(rng) + next_f32(rng) + next_f32(rng) - 2.0);
+            let a = atan2(y, x) + spin * g;
+            return length(p) * vec2(cos(a), sin(a)) + (zoom * g - 1.0) * p;
+        }
+        case LAZYSUSAN: {
+            let k = v.params;
+            let q = vec2(x - k[3], y + k[4]);
+            let r = length(q);
+            let shift = vec2(k[3], -k[4]);
+            if r < w {
+                let a = atan2(q.y, q.x) + k[0] + k[2] * (w - r);
+                return (w * r) * vec2(cos(a), sin(a)) + shift;
+            }
+            return (w * (1.0 + k[1] / r)) * q + shift;
+        }
+        case LOONIE: {
+            let r2 = dot(p, p);
+            let w2 = w * w;
+            if r2 < w2 {
+                return (w * sqrt(w2 / r2 - 1.0)) * p;
+            }
+            return w * p;
         }
         default: {
             return w * unweighted(v, p, t, rng);
@@ -473,6 +520,137 @@ fn unweighted(v: Variation, p: vec2<f32>, t: XForm, rng: ptr<function, vec4<u32>
             let fx = (2.0 * floor(x / k[0]) + 1.0) * k[0] - x;
             let fy = (2.0 * floor(y / k[1]) + 1.0) * k[1] - y;
             return vec2(select(fx, x, k[0] == 0.0), select(fy, y, k[1] == 0.0));
+        }
+        case PIE: {
+            let slice = trunc(next_f32(rng) * k[0] + 0.5);
+            let a = k[1] + 2.0 * PI * (slice + next_f32(rng) * k[2]) / k[0];
+            return next_f32(rng) * vec2(cos(a), sin(a));
+        }
+        case DISC2: {
+            var sin_add = sin(k[1]);
+            var cos_add = cos(k[1]) - 1.0;
+            var f = 1.0;
+            if k[1] > 2.0 * PI {
+                f = 1.0 + k[1] - 2.0 * PI;
+            } else if k[1] < -2.0 * PI {
+                f = 1.0 + k[1] + 2.0 * PI;
+            }
+            sin_add *= f;
+            cos_add *= f;
+            let tt = k[0] * PI * (x + y);
+            return (atan2(x, y) / PI) * vec2(sin(tt) + cos_add, cos(tt) + sin_add);
+        }
+        case SUPER_SHAPE: {
+            let r = length(p);
+            let theta = k[1] / 4.0 * atan2(y, x) + PI / 4.0;
+            // pow ist für Basis 0 nicht festgelegt, daher max.
+            let s = pow(max(abs(cos(theta)), 1e-30), k[3]) + pow(max(abs(sin(theta)), 1e-30), k[4]);
+            let random = next_f32(rng);
+            return p * (((k[0] * random + (1.0 - k[0]) * r) - k[5]) * pow(s, -1.0 / k[2]) / r);
+        }
+        case FLOWER: {
+            let theta = atan2(y, x);
+            return p * ((next_f32(rng) - k[1]) * cos(k[0] * theta) / length(p));
+        }
+        case CONIC: {
+            let r = length(p);
+            return p * ((next_f32(rng) - k[1]) * k[0] / (1.0 + k[0] * x / r) / r);
+        }
+        case PARABOLA: {
+            let r = length(p);
+            let s = sin(r);
+            let px = k[0] * s * s * next_f32(rng);
+            return vec2(px, k[1] * cos(r) * next_f32(rng));
+        }
+        case BENT2: {
+            return vec2(select(x, x * k[0], x < 0.0), select(y, y * k[1], y < 0.0));
+        }
+        case BIPOLAR: {
+            let r2 = dot(p, p);
+            let tt = r2 + 1.0;
+            let x2 = 2.0 * x;
+            let half = PI / 2.0;
+            var ny = 0.5 * atan2(2.0 * y, r2 - 1.0) - half * k[0];
+            if ny > half {
+                ny = -half + (ny + half) % PI;
+            } else if ny < -half {
+                ny = half - (half - ny) % PI;
+            }
+            return vec2(0.25 * (2.0 / PI) * log((tt + x2) / (tt - x2)), (2.0 / PI) * ny);
+        }
+        case BOARDERS: {
+            // WGSLs `round` rundet x,5 zur geraden Zahl, genau wie `rint`.
+            let rp = round(p);
+            let o = p - rp;
+            let b = 0.5 * o + rp;
+            if next_f32(rng) >= 0.75 {
+                return b;
+            }
+            if abs(o.x) >= abs(o.y) {
+                let s = select(-0.25, 0.25, o.x >= 0.0);
+                return b + vec2(s, s * o.y / o.x);
+            }
+            let s = select(-0.25, 0.25, o.y >= 0.0);
+            return b + vec2(s * o.x / o.y, s);
+        }
+        case BUTTERFLY: {
+            let y2 = 2.0 * y;
+            let r = 1.3029400317 * sqrt(abs(y * x) / (FLAM3_EPS + x * x + y2 * y2));
+            return r * vec2(x, y2);
+        }
+        case CELL: {
+            let size = k[0];
+            let c = floor(p / size);
+            let d = p - c * size;
+            let n = select(-(2.0 * c + 1.0), 2.0 * c, c >= vec2(0.0));
+            return vec2(d.x + n.x * size, -(d.y + n.y * size));
+        }
+        case CPOW: {
+            let a = atan2(y, x);
+            let lnr = 0.5 * log(dot(p, p));
+            let vc = k[0] / k[2];
+            let vd = k[1] / k[2];
+            let ang = vc * a + vd * lnr + 2.0 * PI / k[2] * floor(k[2] * next_f32(rng));
+            return exp(vc * lnr - vd * a) * vec2(cos(ang), sin(ang));
+        }
+        case CURVE: {
+            let px = max(k[2] * k[2], 1e-20);
+            let py = max(k[3] * k[3], 1e-20);
+            return vec2(x + k[0] * exp(-y * y / px), y + k[1] * exp(-x * x / py));
+        }
+        case EDISC: {
+            let tmp = dot(p, p) + 1.0;
+            let tmp2 = 2.0 * x;
+            let xmax = (sqrt(tmp + tmp2) + sqrt(tmp - tmp2)) * 0.5;
+            let a1 = log(xmax + sqrt(max(xmax - 1.0, 0.0)));
+            let a2 = -acos(clamp(x / xmax, -1.0, 1.0));
+            let snv = select(sin(a1), -sin(a1), y > 0.0);
+            return vec2(cosh(a2) * cos(a1), sinh(a2) * snv) / 11.57034632;
+        }
+        case ELLIPTIC: {
+            let tmp = dot(p, p) + 1.0;
+            let x2 = 2.0 * x;
+            let xmax = 0.5 * (sqrt(tmp + x2) + sqrt(tmp - x2));
+            let a = x / xmax;
+            let b = sqrt(max(1.0 - a * a, 0.0));
+            let ny = log(xmax + sqrt(max(xmax - 1.0, 0.0)));
+            return (2.0 / PI) * vec2(atan2(a, b), select(-ny, ny, y > 0.0));
+        }
+        case ESCHER: {
+            let a = atan2(y, x);
+            let lnr = 0.5 * log(dot(p, p));
+            let vc = 0.5 * (1.0 + cos(k[0]));
+            let vd = 0.5 * sin(k[0]);
+            let n = vc * a + vd * lnr;
+            return exp(vc * lnr - vd * a) * vec2(cos(n), sin(n));
+        }
+        case FOCI: {
+            let ex = exp(x) * 0.5;
+            let enx = 0.25 / ex;
+            return vec2(ex - enx, sin(y)) / (ex + enx - cos(y) + EPS);
+        }
+        case WAVES2: {
+            return vec2(x + k[1] * sin(y * k[0]), y + k[3] * sin(x * k[2]));
         }
         default: {
             // LINEAR
