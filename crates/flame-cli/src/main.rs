@@ -6,7 +6,7 @@
 //! flame-cli genome random -o neu.json      neue Zufallsszene
 //! flame-cli genome mutate <datei> -o …     Szene an einer Stelle verändern
 //! flame-cli genome cross <a> <b> -o …      zwei Szenen kreuzen
-//! flame-cli animate <a> <b> … -o bilder/    Animation als Bildfolge
+//! flame-cli animate <a> <b> … -o film.mp4  Animation als Video oder Bildfolge
 //! ```
 //!
 //! Lange Renders mit `--checkpoint render.ckpt`: Der Stand wird alle 10 %
@@ -35,6 +35,7 @@ use flame_core::import::flam3::{self, ImportReport};
 use flame_core::render::{RenderSettings, render_with_progress};
 use flame_core::rng::Rng;
 use flame_core::tonemap::{Image, tone_map_with_progress};
+use flame_core::video::{VideoSettings, VideoWriter, is_video_path};
 use flame_gpu::GpuRenderer;
 
 /// In so vielen Abschnitten rechnet ein Render mit Checkpoint; nach jedem
@@ -84,10 +85,18 @@ struct AnimateArgs {
     /// flam3-Datei mehrere Flames, werden alle der Reihe nach verwendet.
     #[arg(required = true)]
     files: Vec<PathBuf>,
-    /// Ordner für die Bilder (bild_00000.png, bild_00001.png, …).
+    /// Videodatei (.mp4, .mkv oder .mov, braucht ffmpeg) oder ein Ordner
+    /// für die einzelnen Bilder (bild_00000.png, bild_00001.png, …).
     #[arg(short, long)]
     output: PathBuf,
-    /// Dateiformat der Bilder: png oder tif.
+    /// Bilder pro Sekunde (nur für Videos).
+    #[arg(long, default_value_t = 30.0)]
+    fps: f64,
+    /// Qualität für .mp4/.mkv: kleiner ist besser und größer, 18 sieht aus
+    /// wie das Original.
+    #[arg(long, default_value_t = 18)]
+    crf: u32,
+    /// Dateiformat der Einzelbilder: png oder tif.
     #[arg(long, default_value = "png")]
     format: String,
     /// Bilder für eine volle Drehung je Schlüsselbild (0 = nicht drehen).
@@ -123,7 +132,7 @@ struct AnimateArgs {
     #[arg(long)]
     end: Option<u32>,
     /// Bilder überspringen, die es im Ordner schon gibt. So setzt ein
-    /// abgebrochener Lauf einfach fort.
+    /// abgebrochener Lauf einfach fort. Nur für Einzelbilder.
     #[arg(long)]
     skip_existing: bool,
     /// Auf der Grafikkarte rendern (wgpu) statt auf der CPU.
@@ -370,7 +379,28 @@ fn animate_command(args: &AnimateArgs) -> Result<(), String> {
         seed: args.seed,
         ..RenderSettings::default()
     };
-    std::fs::create_dir_all(&args.output).map_err(|e| format!("{}: {e}", args.output.display()))?;
+    // Entweder ein Video oder ein Ordner voller Einzelbilder.
+    let mut video = if is_video_path(&args.output) {
+        if args.skip_existing {
+            return Err("--skip-existing geht nur mit Einzelbildern, nicht mit einem Video".into());
+        }
+        if !args.fps.is_finite() || args.fps <= 0.0 {
+            return Err("--fps muss größer als 0 sein".into());
+        }
+        let video_settings = VideoSettings {
+            width: settings.width,
+            height: settings.height,
+            fps: args.fps,
+            crf: args.crf,
+        };
+        // Schon vor dem ersten Bild starten: Fehlt ffmpeg, merkt man das
+        // sofort und nicht erst nach dem Rendern.
+        Some(VideoWriter::start(&args.output, video_settings).map_err(|e| e.to_string())?)
+    } else {
+        std::fs::create_dir_all(&args.output)
+            .map_err(|e| format!("{}: {e}", args.output.display()))?;
+        None
+    };
     let gpu = if args.gpu {
         let gpu = GpuRenderer::new().map_err(|e| e.to_string())?;
         println!("Grafikkarte: {}", gpu.adapter_name);
@@ -390,7 +420,7 @@ fn animate_command(args: &AnimateArgs) -> Result<(), String> {
     let start_all = Instant::now();
     for frame in args.start..end {
         let path = args.output.join(format!("bild_{frame:05}.{extension}"));
-        if args.skip_existing && path.exists() {
+        if video.is_none() && args.skip_existing && path.exists() {
             continue;
         }
         let start = Instant::now();
@@ -406,18 +436,29 @@ fn animate_command(args: &AnimateArgs) -> Result<(), String> {
                 flame_core::tonemap::tone_map(&out.histogram, &scene, &settings)
             }
         };
-        // Für Videos kein Farbprofil: Schnittprogramme nehmen ohnehin sRGB an.
-        save_image(&image, &path, None, None).map_err(|e| e.to_string())?;
+        match &mut video {
+            Some(video) => video.push(&image).map_err(|e| e.to_string())?,
+            // Kein Farbprofil: Schnittprogramme nehmen ohnehin sRGB an.
+            None => save_image(&image, &path, None, None).map_err(|e| e.to_string())?,
+        }
         println!(
             "  Bild {frame}/{} ({:.2} s)",
             total - 1,
             start.elapsed().as_secs_f64()
         );
     }
-    println!(
-        "Fertig in {:.1} s. Ein Video daraus, z. B. mit ffmpeg:",
-        start_all.elapsed().as_secs_f64()
-    );
+    let seconds = start_all.elapsed().as_secs_f64();
+    if let Some(video) = video {
+        let frames = video.frames();
+        video.finish().map_err(|e| e.to_string())?;
+        println!(
+            "Fertig in {seconds:.1} s: {} ({frames} Bilder, {:.1} s Video)",
+            args.output.display(),
+            frames as f64 / args.fps
+        );
+        return Ok(());
+    }
+    println!("Fertig in {seconds:.1} s. Ein Video daraus, z. B. mit ffmpeg:");
     println!(
         "  ffmpeg -framerate 30 -i {}/bild_%05d.{extension} -c:v libx264 -pix_fmt yuv420p -crf 18 animation.mp4",
         args.output.display()

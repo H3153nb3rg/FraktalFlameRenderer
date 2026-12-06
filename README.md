@@ -153,19 +153,22 @@ Unter Linux braucht der Editor die Pakete `libxkbcommon-x11-0` und
 
 ### Animation
 
-`flame-cli animate` rendert eine Animation als Bildfolge. Jedes
+`flame-cli animate` rendert eine Animation als Video oder Bildfolge. Jedes
 Schlüsselbild dreht sich einmal im Kreis (die Affinen drehen sich um 360°,
 danach sieht die Szene wieder gleich aus) und blendet dann ins nächste über.
 Mit `--closed` geht es am Ende zurück zum ersten, für eine Endlosschleife.
 
 ```sh
-cargo run --release -p flame-cli -- animate a.json b.json c.flame -o bilder/ \
+cargo run --release -p flame-cli -- animate a.json b.json c.flame -o film.mp4 \
     --loop-frames 120 --transition-frames 60 --closed --width 1920 --gpu
-ffmpeg -framerate 30 -i bilder/bild_%05d.png -c:v libx264 -pix_fmt yuv420p -crf 18 animation.mp4
 ```
 
-Ein abgebrochener Lauf setzt mit `--skip-existing` fort, `--start`/`--end`
-teilen die Arbeit auf. Jedes Bild nutzt denselben Zufallsstartwert, damit
+Endet `-o` auf `.mp4` oder `.mkv`, entsteht ein H.264-Video (Qualität mit
+`--crf`, Standard 18), bei `.mov` ProRes 422 HQ für den Schnitt; `--fps`
+setzt die Bildrate. Dafür muss [ffmpeg](https://ffmpeg.org) installiert
+sein (Windows: `winget install ffmpeg`). Sonst ist `-o` ein Ordner für
+16-Bit-Einzelbilder; dort setzt ein abgebrochener Lauf mit
+`--skip-existing` fort. `--start`/`--end` teilen die Arbeit auf. Jedes Bild nutzt denselben Zufallsstartwert, damit
 das Rauschen weniger flimmert.
 
 ![Ausschnitt einer Animation: Drehung, Übergang, Drehung](docs/animation.jpg)
@@ -199,7 +202,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 3. Editor mit egui
 4. Druck: 360/720 ppi, 16-Bit-TIFF mit ICC-Profil, Checkpoints (fertig)
 5. Ausbau der Variationen (Portierung aus Fractorium und flam3); 47 sind da, darunter die ersten mit eigenen Parametern; als Nächstes weitere aus flam3 (super_shape, disc2, flower, …)
-6. Animation und MP4-Export: Überblenden und Drehen als Bildfolge ist da, als Nächstes MP4 direkt, Bewegungsunschärfe und eine Zeitleiste im Editor
+6. Animation und MP4-Export: Überblenden und Drehen als Bildfolge ist da, ebenso Videos direkt über ffmpeg; als Nächstes Bewegungsunschärfe und eine Zeitleiste im Editor
 
 ## Lizenz
 
