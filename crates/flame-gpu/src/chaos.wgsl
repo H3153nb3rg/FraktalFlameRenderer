@@ -367,10 +367,16 @@ fn apply_variation(v: Variation, p: vec2<f32>, t: XForm, rng: ptr<function, vec4
             return avgr * vec2(cos(avga), sin(avga));
         }
         default: {
+            // Eine Variable statt `if … { return }` mit zweitem `return`:
+            // Der DirectX-Compiler (FXC) hält Letzteres sonst für einen Weg
+            // ohne Rückgabewert und bricht ab.
+            var q: vec2<f32>;
             if v.kind >= MODULUS {
-                return w * unweighted_rest(v, p, rng);
+                q = unweighted_rest(v, p, rng);
+            } else {
+                q = unweighted(v, p, t, rng);
             }
-            return w * unweighted(v, p, t, rng);
+            return w * q;
         }
     }
 }
