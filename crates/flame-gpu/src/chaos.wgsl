@@ -115,6 +115,13 @@ var<workgroup> group_max: atomic<u32>;
 
 const FIXED_SCALE: f32 = 256.0;
 const FUSE: u32 = 20u;
+// Einschwingen beim allerersten Start eines Threads. Länger als FUSE, weil
+// die GPU sehr viele kurze Ketten rechnet (64 Ki Threads): Bei kleinen
+// Bildern macht ein Thread insgesamt oft nur einige Dutzend Schritte, und
+// langsam einschwingende Szenen (z. B. mit `spiral`) zeichneten sonst einen
+// Schleier aus Punkten, die noch gar nicht auf dem Fraktal liegen. Bei 64 Ki
+// Threads kostet das 6,5 Mio. Schritte, bei großen Bildern nichts Spürbares.
+const START_FUSE: u32 = 100u;
 const NO_XFORM: u32 = 0xffffffffu;
 const EPS: f32 = 1e-12;
 const PI: f32 = 3.14159265358979;
@@ -128,6 +135,23 @@ const SPHERICAL: u32 = 2u;
 const SWIRL: u32 = 3u;
 const HORSESHOE: u32 = 4u;
 const POLAR: u32 = 5u;
+const HANDKERCHIEF: u32 = 6u;
+const HEART: u32 = 7u;
+const DISC: u32 = 8u;
+const SPIRAL: u32 = 9u;
+const HYPERBOLIC: u32 = 10u;
+const DIAMOND: u32 = 11u;
+const EX: u32 = 12u;
+const BENT: u32 = 13u;
+const FISHEYE: u32 = 14u;
+const EXPONENTIAL: u32 = 15u;
+const POWER: u32 = 16u;
+const COSINE: u32 = 17u;
+const EYEFISH: u32 = 18u;
+const BUBBLE: u32 = 19u;
+const CYLINDER: u32 = 20u;
+const TANGENT: u32 = 21u;
+const CROSS: u32 = 22u;
 
 // ---------------------------------------------------------------------------
 // Zufallszahlen: xoshiro128**, die 32-Bit-Schwester des CPU-Generators.
@@ -195,6 +219,77 @@ fn apply_variation(v: Variation, p: vec2<f32>) -> vec2<f32> {
         case POLAR: {
             // Wie flam3: θ = atan2(x, y), nicht atan2(y, x).
             return vec2(atan2(x, y) / PI, length(p) - 1.0);
+        }
+        // Die übrigen wie in flame-core/src/variation.rs, dort mit Erklärung.
+        case HANDKERCHIEF: {
+            let r = length(p);
+            let t = atan2(x, y);
+            return r * vec2(sin(t + r), cos(t - r));
+        }
+        case HEART: {
+            let r = length(p);
+            let t = atan2(x, y) * r;
+            return r * vec2(sin(t), -cos(t));
+        }
+        case DISC: {
+            let r = length(p);
+            return (atan2(x, y) / PI) * vec2(sin(PI * r), cos(PI * r));
+        }
+        case SPIRAL: {
+            let r = length(p) + EPS;
+            return vec2(y / r + sin(r), x / r - cos(r)) / r;
+        }
+        case HYPERBOLIC: {
+            let r = length(p) + EPS;
+            return vec2(x / (r * r), y);
+        }
+        case DIAMOND: {
+            let r = length(p) + EPS;
+            return vec2(x / r * cos(r), y / r * sin(r));
+        }
+        case EX: {
+            let r = length(p);
+            let t = atan2(x, y);
+            let n0 = sin(t + r);
+            let n1 = cos(t - r);
+            let m0 = n0 * n0 * n0 * r;
+            let m1 = n1 * n1 * n1 * r;
+            return vec2(m0 + m1, m0 - m1);
+        }
+        case BENT: {
+            // `select(sonst, dann, bedingung)` ist das `if` für Werte.
+            return vec2(select(x, 2.0 * x, x < 0.0), select(y, 0.5 * y, y < 0.0));
+        }
+        case FISHEYE: {
+            let r = 2.0 / (length(p) + 1.0);
+            return r * vec2(y, x);
+        }
+        case EXPONENTIAL: {
+            let d = exp(x - 1.0);
+            return d * vec2(cos(PI * y), sin(PI * y));
+        }
+        case POWER: {
+            let r = length(p) + EPS;
+            return pow(r, x / r) * vec2(y / r, x / r);
+        }
+        case COSINE: {
+            return vec2(cos(PI * x) * cosh(y), -sin(PI * x) * sinh(y));
+        }
+        case EYEFISH: {
+            return p * (2.0 / (length(p) + 1.0));
+        }
+        case BUBBLE: {
+            return p * (4.0 / (dot(p, p) + 4.0));
+        }
+        case CYLINDER: {
+            return vec2(sin(x), y);
+        }
+        case TANGENT: {
+            return vec2(sin(x) / cos(y), tan(y));
+        }
+        case CROSS: {
+            let s = x * x - y * y;
+            return p * sqrt(1.0 / (s * s + EPS));
         }
         default: {
             // LINEAR
@@ -331,7 +426,8 @@ fn chaos(@builtin(global_invocation_id) id: vec3<u32>) {
         st.fuse = 0u;
         // Einschwingen zusätzlich zu den gezählten Iterationen, wie auf der
         // CPU. Sonst fehlten bei kleinen Bildern spürbar viele Treffer.
-        for (var k = 0u; k < FUSE; k++) {
+        // START_FUSE statt FUSE: siehe oben.
+        for (var k = 0u; k < START_FUSE; k++) {
             let i = pick(st.last, &rng);
             let t = xforms[i];
             st.pos = apply_xform(t, st.pos);

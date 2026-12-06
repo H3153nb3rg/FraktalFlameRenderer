@@ -305,3 +305,71 @@ fn cancel_on_the_gpu() {
     let hits: f64 = cp.histogram.cells.iter().map(|c| f64::from(c[3])).sum();
     assert_eq!(hits as u64, cp.iterations);
 }
+
+/// Jede Variation muss auf der GPU dasselbe Bild ergeben wie auf der CPU.
+/// Dafür bekommt jede eine kleine Szene: drei verkleinernde Transformationen
+/// (wie beim Sierpinski-Dreieck), je halb linear, halb die Variation. So
+/// bleibt das Fraktal beisammen, und die Variation prägt trotzdem das Bild.
+#[test]
+fn every_variation_matches_the_cpu() {
+    use flame_core::genome::fit_camera;
+    use flame_core::{Affine, Variation, WeightedVariation};
+
+    let gpu = match GpuRenderer::new() {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            eprintln!("Übersprungen: {e}");
+            return;
+        }
+    };
+    let settings = flame_core::render::RenderSettings {
+        width: 80,
+        height: 60,
+        quality: 400.0,
+        ..reference_settings()
+    };
+    let mut failures = Vec::new();
+    for v in Variation::ALL {
+        let mut scene = load_scene(&workspace().join("examples/sierpinski.json"));
+        scene.size = Some([4, 3]);
+        for (i, t) in scene.transforms.iter_mut().enumerate() {
+            // Etwas Drehung, damit auch die Winkel-Variationen etwas zu tun haben.
+            let angle = 0.3 * i as f64;
+            let (s, c) = angle.sin_cos();
+            t.pre = Affine {
+                a: 0.5 * c,
+                b: -0.5 * s,
+                d: 0.5 * s,
+                e: 0.5 * c,
+                ..t.pre
+            };
+            t.variations = vec![
+                WeightedVariation {
+                    kind: Variation::Linear,
+                    weight: 0.5,
+                },
+                WeightedVariation {
+                    kind: v,
+                    weight: 0.5,
+                },
+            ];
+        }
+        assert!(fit_camera(&mut scene), "{}", v.name());
+        let cpu = {
+            let out = flame_core::render::render(&scene, &settings);
+            tone_map(&out.histogram, &scene, &settings)
+        };
+        let image = gpu.render_image(&scene, &settings, &()).unwrap().image;
+        let c = compare(&image, &cpu);
+        println!(
+            "{:13} mittlere Abweichung {:.5}, größte {:.4}",
+            v.name(),
+            c.mean,
+            c.max
+        );
+        if !c.within_tolerance() {
+            failures.push(format!("{}: {c:?}", v.name()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
