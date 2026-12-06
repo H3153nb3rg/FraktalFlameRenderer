@@ -26,6 +26,28 @@ use crate::scene::{Camera, Filter, ToneMap, symmetry_transforms};
 use crate::variation::MAX_PARAMS;
 use crate::{Affine, Point, Scene, Transform, Variation, WeightedVariation};
 
+/// Wie die Übergänge zwischen den Schlüsselbildern verlaufen.
+///
+/// `#[default]` markiert die Variante, die `Default` (und damit serde bei
+/// fehlendem Feld) liefert: Ältere Animationsdateien behalten so ihr
+/// Aussehen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Curve {
+    /// Je zwei Schlüsselbilder, weich angefahren und abgebremst
+    /// ([`smooth`]). Die Bewegung hält bei jedem Schlüsselbild kurz an und
+    /// ändert dort oft abrupt die Richtung.
+    #[default]
+    Smooth,
+    /// Catmull-Rom-Spline über die Nachbarn hinweg ([`catmull_rom`]): Die
+    /// Bewegung läuft ohne Knick und mit gleichmäßigem Tempo durch die
+    /// Schlüsselbilder hindurch. Drehen sich die Schlüsselbilder
+    /// (`loop_frames` > 0), steht die Form währenddessen still; dann wird
+    /// der Übergang trotzdem weich angefahren, damit es beim Wechsel
+    /// zwischen Drehung und Übergang nicht ruckt.
+    CatmullRom,
+}
+
 /// Wie die Bilder einer Animation aus den Schlüsselbildern entstehen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sequence {
@@ -35,6 +57,8 @@ pub struct Sequence {
     pub transition_frames: u32,
     /// Am Ende zurück zum ersten Schlüsselbild, für eine Endlosschleife.
     pub closed: bool,
+    /// Verlauf der Übergänge.
+    pub curve: Curve,
 }
 
 impl Sequence {
@@ -99,7 +123,15 @@ impl Sequence {
             };
             if let Some(next) = next {
                 if f < transition_frames {
-                    return interpolate(key, next, smooth(f / transition_frames));
+                    let t = f / transition_frames;
+                    return match self.curve {
+                        Curve::Smooth => interpolate(key, next, smooth(t)),
+                        Curve::CatmullRom => {
+                            let [p0, p3] = self.neighbours(keys, i);
+                            let t = if self.loop_frames > 0 { smooth(t) } else { t };
+                            blend(&[p0, key, next, p3], &catmull_rom(t))
+                        }
+                    };
                 }
                 f -= transition_frames;
             }
@@ -107,6 +139,21 @@ impl Sequence {
         // Nur das zusätzliche letzte Bild (siehe `frame_count`) oder ein
         // Zeitpunkt am Ende.
         keys[keys.len() - 1].clone()
+    }
+
+    /// Für den Übergang von Schlüsselbild `i` zum nächsten: das davor und
+    /// das übernächste. Am Rand einer offenen Animation fehlen sie; dann
+    /// steht das Randbild selbst dort (wie in flam3), und der Spline läuft
+    /// dort sanft aus.
+    fn neighbours<'a>(&self, keys: &'a [Scene], i: usize) -> [&'a Scene; 2] {
+        let n = keys.len();
+        let at = |k: usize| &keys[k % n];
+        if self.closed {
+            // `+ n` vor dem `- 1`, damit bei i = 0 nichts unter null fällt.
+            [at(i + n - 1), at(i + 2)]
+        } else {
+            [&keys[i.saturating_sub(1)], &keys[(i + 2).min(n - 1)]]
+        }
     }
 
     /// Die Szenen, die zusammen ein Bild mit Bewegungsunschärfe ergeben.
@@ -184,6 +231,9 @@ pub struct Animation {
     pub transition_frames: u32,
     #[serde(default)]
     pub closed: bool,
+    /// Verlauf der Übergänge; fehlt das Feld (ältere Dateien), wie bisher.
+    #[serde(default)]
+    pub curve: Curve,
     /// Bilder pro Sekunde im Video.
     pub fps: f64,
     /// Zeitpunkte pro Bild für die Bewegungsunschärfe (1 = aus).
@@ -210,6 +260,7 @@ impl Default for Animation {
             loop_frames: 120,
             transition_frames: 60,
             closed: true,
+            curve: Curve::default(),
             fps: 30.0,
             motion_blur: 1,
             shutter: 0.5,
@@ -223,6 +274,7 @@ impl Animation {
             loop_frames: self.loop_frames,
             transition_frames: self.transition_frames,
             closed: self.closed,
+            curve: self.curve,
         }
     }
 
@@ -295,92 +347,169 @@ pub fn rotated(scene: &Scene, angle: f64) -> Scene {
 
 /// Die Szene auf dem Weg von `a` (t = 0) nach `b` (t = 1).
 pub fn interpolate(a: &Scene, b: &Scene, t: f64) -> Scene {
-    let (a, b) = align(a, b);
-    let transforms = a
-        .transforms
-        .iter()
-        .zip(&b.transforms)
-        .map(|(x, y)| interpolate_transform(x, y, t))
+    blend(&[a, b], &[1.0 - t, t])
+}
+
+/// Mischt mehrere Szenen mit Gewichten, die zusammen 1 ergeben. Mit zwei
+/// Szenen ist das ein gewöhnliches Überblenden ([`interpolate`]), mit vier
+/// ein Catmull-Rom-Spline ([`catmull_rom`]).
+///
+/// Jede Zahl der Szene wird zur gewichteten Summe Σ cᵢ·xᵢ. Ausnahmen wie
+/// beim Überblenden: Affinen und Kamerabreite über Winkel und Logarithmus
+/// (siehe [`interpolate_affine`]). Weil Catmull-Rom-Gewichte auch negativ
+/// sein können, schießt eine Zahl kurz über ihre Schlüsselbilder hinaus;
+/// Werte mit festen Grenzen (Farben, Deckkraft, Gewicht ≥ 0) werden darum
+/// in ihre Grenzen zurückgeholt.
+///
+/// Name und Bildgröße kommen von der Szene mit dem größten Gewicht.
+pub fn blend(scenes: &[&Scene], weights: &[f64]) -> Scene {
+    assert!(!scenes.is_empty() && scenes.len() == weights.len());
+    let s = align_all(scenes);
+    let c = weights;
+    // Die Szene mit dem größten Gewicht. `max_by` braucht einen Vergleich;
+    // `total_cmp` vergleicht f64 auch dann, wenn NaN vorkommen könnte.
+    let main = (0..c.len())
+        .max_by(|&i, &j| c[i].total_cmp(&c[j]))
+        .unwrap_or(0);
+    let mix = |f: &dyn Fn(&Scene) -> f64| -> f64 { s.iter().zip(c).map(|(x, w)| w * f(x)).sum() };
+
+    let transforms = (0..s[0].transforms.len())
+        .map(|k| {
+            let ts: Vec<&Transform> = s.iter().map(|x| &x.transforms[k]).collect();
+            blend_transform(&ts, c)
+        })
         .collect();
-    let final_transform = match (&a.final_transform, &b.final_transform) {
-        (Some(x), Some(y)) => Some(interpolate_transform(x, y, t)),
-        _ => None,
+    let final_transform = if s[0].final_transform.is_some() {
+        let ts: Vec<&Transform> = s
+            .iter()
+            .filter_map(|x| x.final_transform.as_ref())
+            .collect();
+        Some(blend_transform(&ts, c))
+    } else {
+        None
     };
-    let xaos = match (&a.xaos, &b.xaos) {
-        (Some(x), Some(y)) => Some(
-            x.iter()
-                .zip(y)
-                .map(|(rx, ry)| rx.iter().zip(ry).map(|(&p, &q)| lerp(p, q, t)).collect())
-                .collect(),
-        ),
-        _ => None,
-    };
+    let xaos = s[0].xaos.as_ref().map(|first| {
+        let n = first.len();
+        (0..n)
+            .map(|i| {
+                (0..n)
+                    .map(|j| mix(&|x| x.xaos.as_ref().map_or(1.0, |m| m[i][j])).max(0.0))
+                    .collect()
+            })
+            .collect()
+    });
     Scene {
-        format_version: a.format_version,
-        name: a.name.clone(),
-        camera: interpolate_camera(&a.camera, &b.camera, t),
+        format_version: s[0].format_version,
+        name: s[main].name.clone(),
+        camera: blend_camera(&s, c),
         transforms,
         final_transform,
         xaos,
-        symmetry: a.symmetry,
-        palette: interpolate_palette(&a.palette, &b.palette, t),
+        symmetry: s[0].symmetry,
+        palette: blend_palette(&s, c),
         tone_map: ToneMap {
-            brightness: lerp(a.tone_map.brightness, b.tone_map.brightness, t),
-            gamma: lerp(a.tone_map.gamma, b.tone_map.gamma, t),
-            gamma_threshold: lerp(a.tone_map.gamma_threshold, b.tone_map.gamma_threshold, t),
-            vibrancy: lerp(a.tone_map.vibrancy, b.tone_map.vibrancy, t),
-            background: lerp3(a.tone_map.background, b.tone_map.background, t),
+            brightness: mix(&|x| x.tone_map.brightness).max(0.0),
+            gamma: mix(&|x| x.tone_map.gamma).max(0.01),
+            gamma_threshold: mix(&|x| x.tone_map.gamma_threshold).max(0.0),
+            vibrancy: mix(&|x| x.tone_map.vibrancy).clamp(0.0, 1.0),
+            background: [0, 1, 2].map(|i| mix(&|x| x.tone_map.background[i]).clamp(0.0, 1.0)),
         },
         filter: Filter {
-            spatial_radius: lerp(a.filter.spatial_radius, b.filter.spatial_radius, t),
-            estimator_radius: lerp(a.filter.estimator_radius, b.filter.estimator_radius, t),
-            estimator_minimum: lerp(a.filter.estimator_minimum, b.filter.estimator_minimum, t),
-            estimator_curve: lerp(a.filter.estimator_curve, b.filter.estimator_curve, t),
+            spatial_radius: mix(&|x| x.filter.spatial_radius).max(0.0),
+            estimator_radius: mix(&|x| x.filter.estimator_radius).max(0.0),
+            estimator_minimum: mix(&|x| x.filter.estimator_minimum).max(0.0),
+            estimator_curve: mix(&|x| x.filter.estimator_curve).max(0.0),
         },
-        size: a.size,
+        size: s[main].size,
     }
 }
 
-/// Bringt zwei Szenen auf denselben Aufbau, ohne ihr Aussehen zu ändern:
+/// Gewichte für einen Catmull-Rom-Spline durch vier Schlüsselbilder
+/// p₀ … p₃ an der Stelle `t` zwischen p₁ (t = 0) und p₂ (t = 1).
+///
+/// Der Spline läuft genau durch p₁ und p₂. Seine Richtung dort hängt auch
+/// von den Nachbarn ab: In p₁ zeigt er von p₀ nach p₂. Darum geht die
+/// Bewegung ohne Knick und ohne Halt von einem Abschnitt in den nächsten
+/// über. Die Gewichte ergeben zusammen immer 1; p₀ und p₃ bekommen
+/// zwischendurch leicht negative.
+pub fn catmull_rom(t: f64) -> [f64; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [
+        0.5 * (-t + 2.0 * t2 - t3),
+        0.5 * (2.0 - 5.0 * t2 + 3.0 * t3),
+        0.5 * (t + 4.0 * t2 - 3.0 * t3),
+        0.5 * (-t2 + t3),
+    ]
+}
+
+/// Bringt zwei Szenen auf denselben Aufbau, ohne ihr Aussehen zu ändern,
+/// siehe [`align_all`].
+pub fn align(a: &Scene, b: &Scene) -> (Scene, Scene) {
+    let mut v = align_all(&[a, b]);
+    let b = v.pop().expect("zwei Szenen");
+    let a = v.pop().expect("zwei Szenen");
+    (a, b)
+}
+
+/// Bringt mehrere Szenen auf denselben Aufbau, ohne ihr Aussehen zu ändern:
 ///
 /// - Verschiedene Symmetrie: Die Symmetrie wird als gewöhnliche
 ///   Transformationen ausgeschrieben (wie `render` es intern macht).
-/// - Verschieden viele Transformationen: Die kürzere Liste bekommt Kopien
-///   der Gegenstücke mit Gewicht 0. Gewicht 0 heißt: wird nie gewählt.
-///   Beim Überblenden wächst das Gewicht dann langsam.
-/// - Nur eine Szene hat einen Final Transform: Die andere bekommt einen,
-///   der nichts tut (`linear` mit Gewicht 1).
-/// - Xaos: Fehlt es auf einer Seite, gilt dort überall 1.
-/// - In jedem Transformationspaar dieselben Variationen in derselben
+/// - Verschieden viele Transformationen: Kürzere Listen bekommen Kopien
+///   der Gegenstücke (aus der ersten Szene, die eins hat) mit Gewicht 0.
+///   Gewicht 0 heißt: wird nie gewählt. Beim Überblenden wächst das
+///   Gewicht dann langsam.
+/// - Nicht alle Szenen haben einen Final Transform: Die anderen bekommen
+///   einen, der nichts tut (`linear` mit Gewicht 1).
+/// - Xaos: Fehlt es irgendwo, gilt dort überall 1.
+/// - In jeder Transformation dieselben Variationen in derselben
 ///   Reihenfolge, fehlende mit Gewicht 0 (Parameter vom Gegenstück).
-pub fn align(a: &Scene, b: &Scene) -> (Scene, Scene) {
-    let (mut a, mut b) = (a.clone(), b.clone());
-    if a.symmetry != b.symmetry {
-        expand_symmetry(&mut a);
-        expand_symmetry(&mut b);
+pub fn align_all(scenes: &[&Scene]) -> Vec<Scene> {
+    let mut s: Vec<Scene> = scenes.iter().map(|&x| x.clone()).collect();
+    // `windows(2)` liefert alle Paare benachbarter Einträge.
+    if s.windows(2).any(|w| w[0].symmetry != w[1].symmetry) {
+        s.iter_mut().for_each(expand_symmetry);
     }
 
-    let n = a.transforms.len().max(b.transforms.len());
-    let had_xaos = a.xaos.is_some() || b.xaos.is_some();
-    pad_transforms(&mut a, &b, n);
-    pad_transforms(&mut b, &a, n);
-    if had_xaos {
-        a.xaos = Some(padded_xaos(a.xaos.take(), n));
-        b.xaos = Some(padded_xaos(b.xaos.take(), n));
+    let n = s.iter().map(|x| x.transforms.len()).max().unwrap_or(0);
+    let had_xaos = s.iter().any(|x| x.xaos.is_some());
+    // Vorlage für jede Stelle: die Transformation aus der ersten Szene,
+    // die an dieser Stelle eine hat.
+    let template: Vec<Transform> = (0..n)
+        .map(|k| {
+            s.iter()
+                .find_map(|x| x.transforms.get(k))
+                .cloned()
+                .expect("eine Szene hat n Transformationen")
+        })
+        .collect();
+    for x in &mut s {
+        let have = x.transforms.len();
+        x.transforms
+            .extend(template[have..].iter().map(|t| Transform {
+                weight: 0.0,
+                ..t.clone()
+            }));
+        if had_xaos {
+            x.xaos = Some(padded_xaos(x.xaos.take(), n));
+        }
     }
 
-    match (&mut a.final_transform, &mut b.final_transform) {
-        (Some(_), None) => b.final_transform = Some(identity_transform()),
-        (None, Some(_)) => a.final_transform = Some(identity_transform()),
-        _ => {}
+    if s.iter().any(|x| x.final_transform.is_some()) {
+        for x in &mut s {
+            x.final_transform.get_or_insert_with(identity_transform);
+        }
+        let mut finals: Vec<&mut Transform> = s
+            .iter_mut()
+            .filter_map(|x| x.final_transform.as_mut())
+            .collect();
+        align_variations(&mut finals);
     }
-    if let (Some(x), Some(y)) = (&mut a.final_transform, &mut b.final_transform) {
-        align_variations(x, y);
+    for k in 0..n {
+        let mut ts: Vec<&mut Transform> = s.iter_mut().map(|x| &mut x.transforms[k]).collect();
+        align_variations(&mut ts);
     }
-    for (x, y) in a.transforms.iter_mut().zip(&mut b.transforms) {
-        align_variations(x, y);
-    }
-    (a, b)
+    s
 }
 
 /// Schreibt die Symmetrie als Transformationen aus; danach ist
@@ -401,21 +530,6 @@ fn expand_symmetry(scene: &mut Scene) {
     }
     scene.transforms.extend(extra);
     scene.symmetry = 0;
-}
-
-/// Füllt `scene.transforms` mit Kopien aus `other` (Gewicht 0) auf `n` auf.
-fn pad_transforms(scene: &mut Scene, other: &Scene, n: usize) {
-    // `skip` überspringt die Transformationen, die `scene` schon hat. Mehr
-    // als `n` hat `other` nie, also bleiben genau die fehlenden übrig.
-    debug_assert!(other.transforms.len() <= n);
-    let missing = other.transforms.iter().skip(scene.transforms.len());
-    let padding: Vec<Transform> = missing
-        .map(|t| Transform {
-            weight: 0.0,
-            ..t.clone()
-        })
-        .collect();
-    scene.transforms.extend(padding);
 }
 
 /// Xaos-Matrix auf n × n, Fehlendes mit 1.
@@ -441,67 +555,84 @@ fn identity_transform() -> Transform {
     }
 }
 
-/// Gleicht die Variationslisten zweier Transformationen an.
+/// Gleicht die Variationslisten mehrerer Transformationen an.
 ///
-/// Jede Variation von `x` sucht ihr Gegenstück gleicher Art in `y`. Gibt es
-/// keins, bekommt `y` eine Kopie mit Gewicht 0, und umgekehrt. Danach sind
-/// beide Listen gleich lang und paarweise von gleicher Art.
-fn align_variations(x: &mut Transform, y: &mut Transform) {
-    let mut left = Vec::new();
-    let mut right = Vec::new();
-    // `Option`s, damit eine schon vergebene Variation nicht zweimal passt.
-    let mut unused: Vec<Option<WeightedVariation>> =
-        y.variations.iter().copied().map(Some).collect();
-    for v in &x.variations {
-        let partner = unused
-            .iter_mut()
-            .find(|u| u.is_some_and(|u| u.kind == v.kind))
-            // `take` holt den Wert heraus und lässt `None` zurück.
-            .and_then(Option::take);
-        left.push(*v);
-        right.push(partner.unwrap_or(WeightedVariation { weight: 0.0, ..*v }));
+/// Zuerst entsteht eine gemeinsame Liste von Plätzen: die Variationen der
+/// ersten Transformation, dann die der nächsten, die noch keinen Platz
+/// gleicher Art haben, usw. Danach bekommt jede Transformation genau diese
+/// Liste; ihre eigenen Variationen landen auf den passenden Plätzen, die
+/// übrigen werden Kopien mit Gewicht 0.
+fn align_variations(ts: &mut [&mut Transform]) {
+    // Die Plätze, jeweils mit der ersten Variation, die ihn belegt hat.
+    let mut slots: Vec<WeightedVariation> = Vec::new();
+    // Für jede Transformation: welcher eigene Eintrag auf welchem Platz.
+    let mut placed: Vec<Vec<Option<WeightedVariation>>> = Vec::new();
+    for t in ts.iter() {
+        let mut mine: Vec<Option<WeightedVariation>> = vec![None; slots.len()];
+        for v in &t.variations {
+            // Ein freier Platz gleicher Art, sonst ein neuer.
+            match (0..slots.len()).find(|&i| slots[i].kind == v.kind && mine[i].is_none()) {
+                Some(i) => mine[i] = Some(*v),
+                None => {
+                    slots.push(*v);
+                    mine.push(Some(*v));
+                }
+            }
+        }
+        placed.push(mine);
     }
-    for v in unused.into_iter().flatten() {
-        left.push(WeightedVariation { weight: 0.0, ..v });
-        right.push(v);
+    for (t, mine) in ts.iter_mut().zip(placed) {
+        t.variations = slots
+            .iter()
+            .enumerate()
+            .map(|(i, slot)| {
+                // `flatten` macht aus `Option<Option<_>>` ein `Option<_>`:
+                // Plätze hinter dem Ende von `mine` sind ebenfalls frei.
+                mine.get(i).copied().flatten().unwrap_or(WeightedVariation {
+                    weight: 0.0,
+                    ..*slot
+                })
+            })
+            .collect();
     }
-    x.variations = left;
-    y.variations = right;
-    // Eine Post-Affine auf nur einer Seite: Die andere bekommt die neutrale.
-    match (&x.post, &y.post) {
-        (Some(_), None) => y.post = Some(Affine::IDENTITY),
-        (None, Some(_)) => x.post = Some(Affine::IDENTITY),
-        _ => {}
+    // Eine Post-Affine nur auf manchen Seiten: Die anderen bekommen die
+    // neutrale.
+    if ts.iter().any(|t| t.post.is_some()) {
+        for t in ts.iter_mut() {
+            t.post.get_or_insert(Affine::IDENTITY);
+        }
     }
 }
 
-/// Zwei gleich aufgebaute Transformationen (siehe [`align`]) überblenden.
-fn interpolate_transform(x: &Transform, y: &Transform, t: f64) -> Transform {
+/// Gleich aufgebaute Transformationen (siehe [`align_all`]) mischen.
+fn blend_transform(ts: &[&Transform], c: &[f64]) -> Transform {
+    let mix =
+        |f: &dyn Fn(&Transform) -> f64| -> f64 { ts.iter().zip(c).map(|(t, w)| w * f(t)).sum() };
+    let pres: Vec<&Affine> = ts.iter().map(|t| &t.pre).collect();
     Transform {
-        weight: lerp(x.weight, y.weight, t),
-        color: lerp(x.color, y.color, t),
-        color_speed: lerp(x.color_speed, y.color_speed, t),
-        opacity: lerp(x.opacity, y.opacity, t),
-        pre: interpolate_affine(&x.pre, &y.pre, t),
-        variations: x
-            .variations
-            .iter()
-            .zip(&y.variations)
-            .map(|(v, w)| {
+        weight: mix(&|t| t.weight).max(0.0),
+        color: mix(&|t| t.color).clamp(0.0, 1.0),
+        color_speed: mix(&|t| t.color_speed).clamp(0.0, 1.0),
+        opacity: mix(&|t| t.opacity).clamp(0.0, 1.0),
+        pre: blend_affine(&pres, c),
+        variations: (0..ts[0].variations.len())
+            .map(|k| {
                 let mut params = [0.0; MAX_PARAMS];
-                for (k, p) in params.iter_mut().enumerate() {
-                    *p = lerp(v.params[k], w.params[k], t);
+                for (i, p) in params.iter_mut().enumerate() {
+                    *p = mix(&|t| t.variations[k].params[i]);
                 }
                 WeightedVariation {
-                    kind: v.kind,
-                    weight: lerp(v.weight, w.weight, t),
+                    kind: ts[0].variations[k].kind,
+                    weight: mix(&|t| t.variations[k].weight),
                     params,
                 }
             })
             .collect(),
-        post: match (&x.post, &y.post) {
-            (Some(p), Some(q)) => Some(interpolate_affine(p, q, t)),
-            _ => None,
+        post: if ts[0].post.is_some() {
+            let posts: Vec<&Affine> = ts.iter().filter_map(|t| t.post.as_ref()).collect();
+            Some(blend_affine(&posts, c))
+        } else {
+            None
         },
     }
 }
@@ -514,71 +645,101 @@ fn interpolate_transform(x: &Transform, y: &Transform, t: f64) -> Transform {
 /// Logarithmus; so liegt zwischen 0,5 und 2 die 1, nicht 1,25). Die
 /// Verschiebung (c, f) wandert geradlinig.
 pub fn interpolate_affine(x: &Affine, y: &Affine, t: f64) -> Affine {
-    let (a, d) = interpolate_column((x.a, x.d), (y.a, y.d), t);
-    let (b, e) = interpolate_column((x.b, x.e), (y.b, y.e), t);
+    blend_affine(&[x, y], &[1.0 - t, t])
+}
+
+/// Wie [`interpolate_affine`], für beliebig viele Affinen mit Gewichten.
+fn blend_affine(xs: &[&Affine], c: &[f64]) -> Affine {
+    let first: Vec<(f64, f64)> = xs.iter().map(|x| (x.a, x.d)).collect();
+    let second: Vec<(f64, f64)> = xs.iter().map(|x| (x.b, x.e)).collect();
+    let (a, d) = blend_column(&first, c);
+    let (b, e) = blend_column(&second, c);
     Affine {
         a,
         b,
-        c: lerp(x.c, y.c, t),
+        c: xs.iter().zip(c).map(|(x, w)| w * x.c).sum(),
         d,
         e,
-        f: lerp(x.f, y.f, t),
+        f: xs.iter().zip(c).map(|(x, w)| w * x.f).sum(),
     }
 }
 
-fn interpolate_column(p: (f64, f64), q: (f64, f64), t: f64) -> (f64, f64) {
-    let (lp, lq) = (p.0.hypot(p.1), q.0.hypot(q.1));
+fn blend_column(cols: &[(f64, f64)], c: &[f64]) -> (f64, f64) {
     // Ist eine Spalte (fast) null, hat sie keinen sinnvollen Winkel, und ihr
     // Logarithmus wäre -∞. Dann geradlinig, wie flam3 es auch macht.
-    if lp < 1e-4 || lq < 1e-4 {
-        return (lerp(p.0, q.0, t), lerp(p.1, q.1, t));
+    if cols.iter().any(|p| p.0.hypot(p.1) < 1e-4) {
+        let x = cols.iter().zip(c).map(|(p, w)| w * p.0).sum();
+        let y = cols.iter().zip(c).map(|(p, w)| w * p.1).sum();
+        return (x, y);
     }
-    let wp = p.1.atan2(p.0);
-    let mut wq = q.1.atan2(q.0);
-    // Kürzerer Weg um den Kreis: Unterschied auf (−π, π] bringen.
-    if wq - wp > PI {
-        wq -= 2.0 * PI;
-    } else if wq - wp <= -PI {
-        wq += 2.0 * PI;
+    // Winkel nacheinander „abwickeln“: jeder liegt höchstens π vom
+    // vorigen entfernt, also immer der kürzere Weg um den Kreis.
+    let mut angles = Vec::with_capacity(cols.len());
+    for p in cols {
+        let mut w = p.1.atan2(p.0);
+        if let Some(&prev) = angles.last() {
+            if w - prev > PI {
+                w -= 2.0 * PI;
+            } else if w - prev <= -PI {
+                w += 2.0 * PI;
+            }
+        }
+        angles.push(w);
     }
-    let angle = lerp(wp, wq, t);
-    let length = lerp(lp.ln(), lq.ln(), t).exp();
+    let angle: f64 = angles.iter().zip(c).map(|(a, w)| w * a).sum();
+    let log_length: f64 = cols
+        .iter()
+        .zip(c)
+        .map(|(p, w)| w * p.0.hypot(p.1).ln())
+        .sum();
+    let length = log_length.exp();
     (length * angle.cos(), length * angle.sin())
 }
 
 /// Kamera: Mitte geradlinig, Breite geometrisch (Zoomen fühlt sich so
 /// gleichmäßig an), Drehung auf dem kürzeren Weg.
-fn interpolate_camera(a: &Camera, b: &Camera, t: f64) -> Camera {
-    let mut rb = b.rotation;
-    while rb - a.rotation > 180.0 {
-        rb -= 360.0;
+fn blend_camera(s: &[Scene], c: &[f64]) -> Camera {
+    let mut rotations: Vec<f64> = Vec::with_capacity(s.len());
+    for x in s {
+        let mut r = x.camera.rotation;
+        if let Some(&prev) = rotations.last() {
+            while r - prev > 180.0 {
+                r -= 360.0;
+            }
+            while r - prev < -180.0 {
+                r += 360.0;
+            }
+        }
+        rotations.push(r);
     }
-    while rb - a.rotation < -180.0 {
-        rb += 360.0;
-    }
+    let mix = |f: &dyn Fn(&Scene) -> f64| -> f64 { s.iter().zip(c).map(|(x, w)| w * f(x)).sum() };
     Camera {
-        center: Point::new(
-            lerp(a.center.x, b.center.x, t),
-            lerp(a.center.y, b.center.y, t),
-        ),
-        width: lerp(a.width.ln(), b.width.ln(), t).exp(),
-        rotation: lerp(a.rotation, rb, t),
+        center: Point::new(mix(&|x| x.camera.center.x), mix(&|x| x.camera.center.y)),
+        width: mix(&|x| x.camera.width.ln()).exp(),
+        rotation: rotations.iter().zip(c).map(|(r, w)| w * r).sum(),
     }
 }
 
-/// Paletten Farbe für Farbe überblenden (in RGB; flam3 nimmt meist HSV,
-/// das erzeugt aber unterwegs leicht fremde Farbtöne). Sind sie verschieden
-/// lang, wird die von `b` auf die Länge von `a` umgerechnet.
-fn interpolate_palette(a: &[[f64; 3]], b: &[[f64; 3]], t: f64) -> Vec<[f64; 3]> {
-    a.iter()
-        .enumerate()
-        .map(|(i, &ca)| {
-            let x = if a.len() > 1 {
-                i as f64 / (a.len() - 1) as f64
+/// Paletten Farbe für Farbe mischen (in RGB; flam3 nimmt meist HSV, das
+/// erzeugt aber unterwegs leicht fremde Farbtöne). Sind sie verschieden
+/// lang, werden alle auf die Länge der ersten umgerechnet.
+fn blend_palette(s: &[Scene], c: &[f64]) -> Vec<[f64; 3]> {
+    let n = s[0].palette.len();
+    (0..n)
+        .map(|i| {
+            let x = if n > 1 {
+                i as f64 / (n - 1) as f64
             } else {
                 0.0
             };
-            lerp3(ca, palette_at(b, x), t)
+            let mut rgb = [0.0; 3];
+            for (scene, w) in s.iter().zip(c) {
+                let col = palette_at(&scene.palette, x);
+                for k in 0..3 {
+                    rgb[k] += w * col[k];
+                }
+            }
+            rgb.map(|v| v.clamp(0.0, 1.0))
         })
         .collect()
 }
@@ -645,6 +806,97 @@ mod tests {
             assert!(affine_close(&x.pre, &y.pre), "{:?} {:?}", x.pre, y.pre);
             assert!(close(x.weight, y.weight));
         }
+    }
+
+    #[test]
+    fn catmull_rom_weights() {
+        assert_eq!(catmull_rom(0.0), [0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(catmull_rom(1.0), [0.0, 0.0, 1.0, 0.0]);
+        for i in 0..=10 {
+            let c = catmull_rom(f64::from(i) / 10.0);
+            assert!(close(c.iter().sum(), 1.0), "{c:?}");
+        }
+    }
+
+    /// Vier Schlüsselbilder, deren Kamera gleichmäßig nach rechts wandert.
+    fn walking(curve: Curve) -> (Vec<Scene>, Sequence) {
+        let keys = (0..4)
+            .map(|i| {
+                let mut s = sierpinski();
+                s.camera.center = Point::new(f64::from(i), 0.0);
+                s
+            })
+            .collect();
+        let sequence = Sequence {
+            loop_frames: 0,
+            transition_frames: 10,
+            closed: false,
+            curve,
+        };
+        (keys, sequence)
+    }
+
+    #[test]
+    fn spline_runs_through_the_keys_without_stopping() {
+        let (keys, sequence) = walking(Curve::CatmullRom);
+        let x = |time: f64| sequence.scene_at(&keys, time).camera.center.x;
+        // Durch die Schlüsselbilder hindurch …
+        for (i, key) in keys.iter().enumerate() {
+            same_look(&sequence.frame(&keys, 10 * i as u32), key);
+            assert!(close(x(10.0 * i as f64), i as f64));
+        }
+        // … und im mittleren Abschnitt (Nachbarn auf beiden Seiten) mit
+        // gleichmäßigem Tempo: Catmull-Rom gibt gleich verteilte Punkte auf
+        // einer Geraden exakt wieder.
+        for f in 10..=20 {
+            let f = f64::from(f);
+            assert!(close(x(f), f / 10.0), "Bild {f}: {}", x(f));
+        }
+        // Am Schlüsselbild 1 vorbei ohne Halt: Tempo kurz davor und kurz
+        // danach gleich, 0,1 pro Bild wie mitten im Abschnitt.
+        let speed = (x(10.01) - x(9.99)) / 0.02;
+        assert!((speed - 0.1).abs() < 1e-3, "{speed}");
+
+        // Zum Vergleich der weiche Übergang je Paar: dort steht die Kamera
+        // am Schlüsselbild fast still.
+        let (keys, smooth) = walking(Curve::Smooth);
+        let x = |time: f64| smooth.scene_at(&keys, time).camera.center.x;
+        assert!((x(10.01) - x(9.99)) / 0.02 < 1e-3);
+    }
+
+    #[test]
+    fn spline_in_a_closed_loop_and_overshoot_stays_valid() {
+        // Drei sehr verschiedene Schlüsselbilder im Kreis: Unterwegs schießt
+        // der Spline über, die Szene muss trotzdem gültig bleiben.
+        let mut b = spiral();
+        b.tone_map.gamma = 0.5;
+        b.palette = vec![[1.0, 1.0, 1.0]; 256];
+        let mut c = sierpinski();
+        c.palette = vec![[0.0, 0.0, 0.0]; 256];
+        let keys = vec![sierpinski(), b, c];
+        let sequence = Sequence {
+            loop_frames: 0,
+            transition_frames: 8,
+            closed: true,
+            curve: Curve::CatmullRom,
+        };
+        let n = sequence.frame_count(keys.len());
+        assert_eq!(n, 24);
+        for f in 0..n {
+            let s = sequence.frame(&keys, f);
+            s.validate().unwrap();
+            assert!(s.palette.iter().flatten().all(|v| (0.0..=1.0).contains(v)));
+        }
+        // Am Ende wieder beim ersten Schlüsselbild.
+        same_look(&sequence.scene_at(&keys, f64::from(n)), &keys[0]);
+    }
+
+    #[test]
+    fn older_animation_files_keep_the_smooth_curve() {
+        let mut json = serde_json::to_value(Animation::default()).unwrap();
+        json.as_object_mut().unwrap().remove("curve");
+        let a: Animation = serde_json::from_value(json).unwrap();
+        assert_eq!(a.curve, Curve::Smooth);
     }
 
     #[test]
@@ -768,6 +1020,7 @@ mod tests {
             loop_frames: 4,
             transition_frames: 3,
             closed: false,
+            curve: Curve::Smooth,
         };
         assert_eq!(seq.frame_count(2), 4 + 3 + 4);
         // Bild 0: erstes Schlüsselbild ungedreht.
@@ -779,6 +1032,7 @@ mod tests {
 
         let closed = Sequence {
             closed: true,
+            curve: Curve::Smooth,
             ..seq
         };
         assert_eq!(closed.frame_count(2), 2 * (4 + 3));
@@ -793,6 +1047,7 @@ mod tests {
             loop_frames: 0,
             transition_frames: 5,
             closed: false,
+            curve: Curve::Smooth,
         };
         assert_eq!(only_transitions.frame_count(3), 2 * 5 + 1);
         same_look(&only_transitions.frame(&keys, 5), &keys[1]);
@@ -805,6 +1060,7 @@ mod tests {
             loop_frames: 3,
             transition_frames: 5,
             closed: true,
+            curve: Curve::Smooth,
         };
         for f in 0..seq.frame_count(keys.len()) {
             seq.frame(&keys, f).validate().unwrap();
@@ -818,6 +1074,7 @@ mod tests {
             loop_frames: 4,
             transition_frames: 4,
             closed: true,
+            curve: Curve::Smooth,
         };
         // Ganze Zahlen sind die Bilder selbst.
         same_look(&seq.scene_at(&keys, 3.0), &seq.frame(&keys, 3));
@@ -833,6 +1090,7 @@ mod tests {
         // Ohne Schleife bleibt die Zeit am Anfang stehen.
         let open = Sequence {
             closed: false,
+            curve: Curve::Smooth,
             ..seq
         };
         same_look(&open.scene_at(&keys, -0.5), &keys[0]);
@@ -863,6 +1121,7 @@ mod tests {
             loop_frames: 0,
             transition_frames: 2,
             closed: false,
+            curve: Curve::Smooth,
         };
         let blur = MotionBlur {
             samples: 5,

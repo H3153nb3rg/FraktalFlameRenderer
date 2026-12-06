@@ -21,7 +21,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Ui};
 use flame_core::Scene;
-use flame_core::animation::Animation;
+use flame_core::animation::{Animation, Curve};
 use flame_core::render::{RenderSettings, render_blurred};
 use flame_core::tonemap::tone_map;
 use flame_core::video::{VideoSettings, VideoWriter};
@@ -178,6 +178,13 @@ impl Timeline {
             ui.add(egui::DragValue::new(&mut a.transition_frames).range(0..=10_000))
                 .on_hover_text("Bilder für den Übergang zum nächsten Schlüsselbild");
             ui.checkbox(&mut a.closed, "Endlosschleife");
+            ui.label("Verlauf");
+            // `selectable_value` setzt `a.curve` beim Klick auf den
+            // jeweiligen Wert und zeigt den gewählten hervorgehoben.
+            ui.selectable_value(&mut a.curve, Curve::Smooth, "weich je Paar")
+                .on_hover_text("Je zwei Schlüsselbilder, hält bei jedem kurz an");
+            ui.selectable_value(&mut a.curve, Curve::CatmullRom, "Spline")
+                .on_hover_text("Catmull-Rom: läuft ohne Knick und Halt durch alle Schlüsselbilder");
             ui.label("Bilder/s");
             ui.add(
                 egui::DragValue::new(&mut a.fps)

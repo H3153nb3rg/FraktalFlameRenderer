@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 use flame_core::Scene;
-use flame_core::animation::{Animation, MotionBlur, Sequence};
+use flame_core::animation::{Animation, Curve, MotionBlur, Sequence};
 use flame_core::checkpoint::Checkpoint;
 use flame_core::export::{Format, save_image};
 use flame_core::genome;
@@ -111,6 +111,11 @@ struct AnimateArgs {
     /// Am Ende zurück zum ersten Schlüsselbild (Endlosschleife).
     #[arg(long)]
     closed: bool,
+    /// Verlauf der Übergänge: smooth (je zwei Schlüsselbilder, hält bei
+    /// jedem kurz an) oder catmull-rom (läuft ohne Knick durch alle
+    /// hindurch) [Standard: smooth].
+    #[arg(long)]
+    curve: Option<String>,
     /// Breite in Pixeln.
     #[arg(long, default_value_t = 1280)]
     width: u32,
@@ -403,6 +408,14 @@ fn animate_command(args: &AnimateArgs) -> Result<(), String> {
         loop_frames: args.loop_frames.unwrap_or(base.loop_frames),
         transition_frames: args.transition_frames.unwrap_or(base.transition_frames),
         closed: args.closed || base.closed,
+        curve: match args.curve.as_deref() {
+            None => base.curve,
+            Some("smooth") => Curve::Smooth,
+            Some("catmull-rom") => Curve::CatmullRom,
+            Some(other) => {
+                return Err(format!("--curve: smooth oder catmull-rom, nicht „{other}“"));
+            }
+        },
     };
     let fps = args.fps.unwrap_or(base.fps);
     let blur = MotionBlur {

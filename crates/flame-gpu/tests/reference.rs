@@ -309,6 +309,7 @@ fn motion_blur_matches_the_cpu() {
         loop_frames: 24,
         transition_frames: 0,
         closed: true,
+        curve: flame_core::animation::Curve::Smooth,
     };
     let scene = sequence.frame(&keys, 5);
 
