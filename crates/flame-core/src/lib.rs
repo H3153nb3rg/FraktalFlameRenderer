@@ -11,6 +11,7 @@ pub mod density;
 pub mod export;
 pub mod filter;
 pub mod genome;
+pub mod icc;
 pub mod import;
 pub mod palette;
 pub mod point;

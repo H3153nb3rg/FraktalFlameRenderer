@@ -133,6 +133,18 @@ die Karte nie leerläuft.
 - Farbwerte der Palette sind Anzeigewerte (Gamma). Der Farbwähler von egui
   arbeitet linear, deshalb wird hin- und zurückgerechnet.
 
+## Farbprofil (`flame_core::icc`)
+
+- Das Tone Mapping liefert Anzeigewerte für einen sRGB-Bildschirm. TIFF
+  (Tag 34675, Typ UNDEFINED) und PNG (`iCCP`) bekommen deshalb ein
+  sRGB-Profil eingebettet.
+- Das Profil (ICC Version 2.1, rund 2,5 KB) wird im Code erzeugt: Kopf,
+  `desc`, `cprt`, Weißpunkt D50, die drei Grundfarben (Bradford-angepasst
+  nach D50) und die sRGB-Kennlinie als Tabelle mit 1024 Punkten. So gibt es
+  keine fremde Profildatei und keine Lizenzfrage.
+- Gegengeprüft mit LittleCMS (über Pillow): Umrechnung nach dem eingebauten
+  sRGB und nach Lab ergibt für Testfarben dieselben Werte.
+
 ## Speicherbedarf (Histogramm, 16 Byte pro Pixel)
 
 | Stufe | Pixel | Histogramm |

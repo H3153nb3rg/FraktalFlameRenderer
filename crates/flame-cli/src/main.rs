@@ -28,6 +28,7 @@ use flame_core::Scene;
 use flame_core::checkpoint::Checkpoint;
 use flame_core::export::{Format, save_image};
 use flame_core::genome;
+use flame_core::icc::srgb_profile;
 use flame_core::import::flam3::{self, ImportReport};
 use flame_core::render::{RenderSettings, render_with_progress};
 use flame_core::rng::Rng;
@@ -128,6 +129,9 @@ struct RenderArgs {
     /// Auflösung für den Druck, wird nur in die Datei geschrieben.
     #[arg(long)]
     dpi: Option<f64>,
+    /// Kein sRGB-Farbprofil (ICC) in die Datei schreiben.
+    #[arg(long)]
+    no_icc: bool,
     /// Welche Flame aus einer flam3-Datei mit mehreren (ab 0).
     #[arg(long, default_value_t = 0)]
     index: usize,
@@ -344,7 +348,9 @@ fn render_command(args: &RenderArgs) -> Result<(), String> {
     };
 
     let start = Instant::now();
-    save_image(&image, &args.output, args.dpi).map_err(|e| e.to_string())?;
+    // Ohne `--no-icc` bekommt das Bild ein sRGB-Profil mit.
+    let icc = (!args.no_icc).then(srgb_profile);
+    save_image(&image, &args.output, args.dpi, icc.as_deref()).map_err(|e| e.to_string())?;
     println!(
         "  Gespeichert: {} ({:.2} s)",
         args.output.display(),

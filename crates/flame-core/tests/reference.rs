@@ -56,7 +56,7 @@ fn render_case(case: &ReferenceCase) -> Image {
 fn save(image: &Image, path: &Path) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let file = std::fs::File::create(path).unwrap();
-    write_png16(image, std::io::BufWriter::new(file), None).unwrap();
+    write_png16(image, std::io::BufWriter::new(file), None, None).unwrap();
 }
 
 #[test]

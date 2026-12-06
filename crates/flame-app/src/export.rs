@@ -14,6 +14,7 @@ use std::time::Instant;
 use eframe::egui;
 use flame_core::Scene;
 use flame_core::export::save_image;
+use flame_core::icc::srgb_profile;
 use flame_core::progress::{Progress, Stage};
 use flame_core::render::{Geometry, RenderSettings, render_with_progress};
 use flame_core::tonemap::tone_map_with_progress;
@@ -157,7 +158,10 @@ fn run(
             tone_map_with_progress(&out.histogram, scene, settings, progress)
         }
     };
-    save_image(&image, path, Some(dpi)).map_err(|e| e.to_string())?;
+    // Immer mit sRGB-Profil, damit der Druckertreiber die Farben richtig
+    // umrechnet.
+    let icc = srgb_profile();
+    save_image(&image, path, Some(dpi), Some(&icc)).map_err(|e| e.to_string())?;
     Ok(format!(
         "{} gespeichert ({} × {} px, {:.0} s)",
         path.display(),
