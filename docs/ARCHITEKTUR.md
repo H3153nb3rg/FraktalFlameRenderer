@@ -73,6 +73,12 @@ Kurzfassung des Konzepts vom 4.12.2026.
   `noise`, …). Ergebnis ist der fertig gewichtete Beitrag, weil arch, rays,
   blade, secant2 und twintrian das Gewicht wie in flam3 in der Formel
   benutzen.
+- Eigene Parameter (z. B. `julian`: power, dist) stehen in
+  `WeightedVariation::params`, einem festen Array mit `MAX_PARAMS` = 4
+  Plätzen; Namen und Standardwerte liefert `Variation::params`. In JSON
+  stehen sie mit Namen (`"params": {"power": 3}`), beim flam3-Import kommen
+  sie aus Attributen wie `julian_power`. Auf der GPU hat jede Variation
+  dafür vier f32 (24 Byte je Eintrag).
 - Test `values_match_flam3`: Werte für einen Punkt, unabhängig in Python
   nachgerechnet. Test `every_variation_matches_the_cpu`: jede Variation in
   einer kleinen Szene auf GPU und CPU, Vergleich wie bei den Referenzbildern.

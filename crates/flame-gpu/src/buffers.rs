@@ -10,6 +10,7 @@
 use bytemuck::{Pod, Zeroable};
 use flame_core::render::{CameraMap, Geometry, Selector};
 use flame_core::scene::symmetry_transforms;
+use flame_core::variation::MAX_PARAMS;
 use flame_core::{Affine, Scene, Transform, Variation};
 
 /// Gegenstück zu `Params` im Shader. Muss ein Vielfaches von 16 Byte groß
@@ -54,6 +55,7 @@ pub struct GpuXForm {
 pub struct GpuVariation {
     pub kind: u32,
     pub weight: f32,
+    pub params: [f32; MAX_PARAMS],
 }
 
 /// Gegenstück zu `ThreadState` im Shader; 48 Byte, weil `vec4<u32>` auf
@@ -134,6 +136,16 @@ pub fn kind_index(v: Variation) -> u32 {
         Variation::Blade => 34,
         Variation::Secant2 => 35,
         Variation::Twintrian => 36,
+        Variation::Blob => 37,
+        Variation::Pdj => 38,
+        Variation::Fan2 => 39,
+        Variation::Rings2 => 40,
+        Variation::Perspective => 41,
+        Variation::Julian => 42,
+        Variation::Juliascope => 43,
+        Variation::Ngon => 44,
+        Variation::Curl => 45,
+        Variation::Rectangles => 46,
     }
 }
 
@@ -184,6 +196,9 @@ impl SceneBuffers {
             .extend(t.variations.iter().map(|v| GpuVariation {
                 kind: kind_index(v.kind),
                 weight: v.weight as f32,
+                // `map` wendet die Umwandlung auf jedes Element an und
+                // liefert wieder ein Array derselben Länge.
+                params: v.params.map(|p| p as f32),
             }));
         self.xforms.push(GpuXForm {
             pre: affine(&t.pre),
@@ -246,7 +261,7 @@ mod tests {
         // liest der Shader Unsinn.
         assert_eq!(std::mem::size_of::<Params>(), 80);
         assert_eq!(std::mem::size_of::<GpuXForm>(), 72);
-        assert_eq!(std::mem::size_of::<GpuVariation>(), 8);
+        assert_eq!(std::mem::size_of::<GpuVariation>(), 24);
         assert_eq!(std::mem::size_of::<ThreadState>(), 48);
     }
 

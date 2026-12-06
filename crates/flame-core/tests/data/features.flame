@@ -1,8 +1,10 @@
 <flame name="features" size="400 400" scale="100">
   <!-- Veraltetes symmetry-Attribut, Xaos mit fehlendem Eintrag -->
   <xform weight="1" symmetry="0.5" linear="1" coefs="1 0 0 1 0 0" chaos="0 2"/>
-  <!-- julian wird noch nicht unterstützt, julian_power ist sein Parameter -->
-  <xform weight="1" linear="1" julian="0.5" julian_power="3" julian_dist="1"
+  <!-- julian mit Parametern; super_shape wird noch nicht unterstützt,
+       super_shape_m ist sein Parameter -->
+  <xform weight="1" linear="1" julian="0.5" julian_power="3" julian_dist="0.5"
+         super_shape="0.2" super_shape_m="4"
          frobnicate="1" coefs="0.5 0 0 0.5 0 0"/>
   <finalxform spherical="1" coefs="1 0 0 1 0 0"/>
   <symmetry kind="-3"/>

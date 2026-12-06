@@ -63,6 +63,10 @@ struct XForm {
 struct Variation {
     kind: u32,
     weight: f32,
+    // Eigene Parameter in der Reihenfolge von `Variation::params` in Rust.
+    // Ein Array aus f32 statt vec4: Ein vec4 müsste auf 16 Byte ausgerichtet
+    // werden, das Struct würde 32 statt 24 Byte groß.
+    params: array<f32, 4>,
 }
 
 struct ThreadState {
@@ -168,6 +172,16 @@ const RAYS: u32 = 33u;
 const BLADE: u32 = 34u;
 const SECANT2: u32 = 35u;
 const TWINTRIAN: u32 = 36u;
+const BLOB: u32 = 37u;
+const PDJ: u32 = 38u;
+const FAN2: u32 = 39u;
+const RINGS2: u32 = 40u;
+const PERSPECTIVE: u32 = 41u;
+const JULIAN: u32 = 42u;
+const JULIASCOPE: u32 = 43u;
+const NGON: u32 = 44u;
+const CURL: u32 = 45u;
+const RECTANGLES: u32 = 46u;
 
 // ---------------------------------------------------------------------------
 // Zufallszahlen: xoshiro128**, die 32-Bit-Schwester des CPU-Generators.
@@ -253,15 +267,16 @@ fn apply_variation(v: Variation, p: vec2<f32>, t: XForm, rng: ptr<function, vec4
             return (w * x) * vec2(diff, diff - s * PI);
         }
         default: {
-            return w * unweighted(v.kind, p, t, rng);
+            return w * unweighted(v, p, t, rng);
         }
     }
 }
 
-fn unweighted(kind: u32, p: vec2<f32>, t: XForm, rng: ptr<function, vec4<u32>>) -> vec2<f32> {
+fn unweighted(v: Variation, p: vec2<f32>, t: XForm, rng: ptr<function, vec4<u32>>) -> vec2<f32> {
     let x = p.x;
     let y = p.y;
-    switch kind {
+    let k = v.params;
+    switch v.kind {
         case SINUSOIDAL: {
             return vec2(sin(x), sin(y));
         }
@@ -399,11 +414,78 @@ fn unweighted(kind: u32, p: vec2<f32>, t: XForm, rng: ptr<function, vec4<u32>>) 
             let sx = next_f32(rng) - 0.5;
             return vec2(sx, next_f32(rng) - 0.5);
         }
+        // Mit eigenen Parametern, k[0] … k[3] wie in variation.rs benannt.
+        case BLOB: {
+            let low = k[0];
+            let high = k[1];
+            return p * (low + (high - low) * (0.5 + 0.5 * sin(k[2] * atan2(x, y))));
+        }
+        case PDJ: {
+            return vec2(sin(k[0] * y) - cos(k[1] * x), sin(k[2] * x) - cos(k[3] * y));
+        }
+        case FAN2: {
+            let dx = PI * (k[0] * k[0] + FLAM3_EPS);
+            let half = 0.5 * dx;
+            var a = atan2(x, y);
+            a += select(half, -half, (a + k[1]) % dx > half);
+            return length(p) * vec2(sin(a), cos(a));
+        }
+        case RINGS2: {
+            let r = length(p) + EPS;
+            let dx = k[0] * k[0] + FLAM3_EPS;
+            let nr = r - 2.0 * dx * trunc((r + dx) / (2.0 * dx)) + r * (1.0 - dx);
+            return (nr / r) * p;
+        }
+        case PERSPECTIVE: {
+            let ang = k[0] * PI / 2.0;
+            let dist = k[1];
+            let t = 1.0 / (dist - y * sin(ang));
+            return vec2(dist * x * t, dist * cos(ang) * y * t);
+        }
+        case JULIAN, JULIASCOPE: {
+            let n = whole_power(k[0]);
+            let root = trunc(abs(n) * next_f32(rng));
+            var theta = atan2(y, x);
+            if v.kind == JULIASCOPE && root % 2.0 != 0.0 {
+                theta = -theta;
+            }
+            let a = (theta + 2.0 * PI * root) / n;
+            // pow ist in WGSL für Basis 0 nicht festgelegt, daher max.
+            return pow(max(dot(p, p), 1e-30), k[1] / n / 2.0) * vec2(cos(a), sin(a));
+        }
+        case NGON: {
+            let r_factor = pow(max(dot(p, p), 1e-30), k[1] / 2.0);
+            let b = 2.0 * PI / k[0];
+            let theta = atan2(y, x);
+            var phi = theta - b * floor(theta / b);
+            if phi > b / 2.0 {
+                phi -= b;
+            }
+            let amp = k[3] * (1.0 / (cos(phi) + FLAM3_EPS) - 1.0) + k[2];
+            return p * (amp / (r_factor + FLAM3_EPS));
+        }
+        case CURL: {
+            let re = 1.0 + k[0] * x + k[1] * (x * x - y * y);
+            let im = k[0] * y + 2.0 * k[1] * x * y;
+            return vec2(x * re + y * im, y * re - x * im) / (re * re + im * im);
+        }
+        case RECTANGLES: {
+            let fx = (2.0 * floor(x / k[0]) + 1.0) * k[0] - x;
+            let fy = (2.0 * floor(y / k[1]) + 1.0) * k[1] - y;
+            return vec2(select(fx, x, k[0] == 0.0), select(fy, y, k[1] == 0.0));
+        }
         default: {
             // LINEAR
             return p;
         }
     }
+}
+
+// Potenz für julian/juliascope: ganzzahlig gerundet wie `f64::round` in
+// Rust (WGSLs `round` rundet x,5 zur geraden Zahl), 0 wird zu 1.
+fn whole_power(power: f32) -> f32 {
+    let n = sign(power) * floor(abs(power) + 0.5);
+    return select(n, 1.0, n == 0.0);
 }
 
 fn apply_xform(t: XForm, p: vec2<f32>, rng: ptr<function, vec4<u32>>) -> vec2<f32> {
