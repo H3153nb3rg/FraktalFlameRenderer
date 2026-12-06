@@ -181,9 +181,23 @@ pub fn gpu_memory(scene: &Scene, settings: &RenderSettings) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// `run` nimmt die GPU, wenn es eine gibt. In der CI ist das lavapipe
+    /// (Vulkan in Software), und das stürzt gelegentlich mit SIGSEGV ab, wenn
+    /// zwei Tests gleichzeitig ein eigenes Gerät anlegen. Cargo startet Tests
+    /// parallel in Threads, deshalb nimmt jeder GPU-Test vorher dieses
+    /// Schloss. Ist ein Test mit gehaltenem Schloss gescheitert, gilt der
+    /// Mutex als „vergiftet“; `into_inner` holt die Sperre trotzdem, denn
+    /// geschützt wird hier kein Wert, nur die Reihenfolge.
+    fn exclusive_gpu() -> MutexGuard<'static, ()> {
+        static GPU: Mutex<()> = Mutex::new(());
+        GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     #[test]
     fn render_writes_the_image() {
+        let _gpu_lock = exclusive_gpu();
         let scene: Scene =
             serde_json::from_str(include_str!("../../../examples/sierpinski.json")).unwrap();
         let settings = RenderSettings {
@@ -204,6 +218,7 @@ mod tests {
 
     #[test]
     fn cancelled_render_saves_nothing() {
+        let _gpu_lock = exclusive_gpu();
         let scene: Scene =
             serde_json::from_str(include_str!("../../../examples/sierpinski.json")).unwrap();
         let settings = RenderSettings {

@@ -312,6 +312,15 @@ fn parse_xform(
                     xf.variations.push((key.to_string(), w));
                 }
             }
+            // Apophysis und Chaotica schreiben `linear3D`. Im flachen Bild
+            // ist das genau `linear` (die z-Koordinate fällt weg).
+            "linear3D" => {
+                let w = number(value, element, key)?;
+                if w != 0.0 {
+                    xf.variations.push(("linear".to_string(), w));
+                }
+                report.note("linear3D als linear übernommen (z fällt weg)");
+            }
             _ if is_variation_parameter(key) => {
                 xf.params
                     .insert(key.to_string(), number(value, element, key)?);
@@ -755,16 +764,46 @@ mod tests {
     }
 
     #[test]
+    fn linear3d_becomes_linear() {
+        let text = r#"<flame size="10 10"><xform weight="1" linear3D="0.7" curl="0.3"
+            curl_c1="0.25" coefs="1 0 0 1 0 0"/></flame>"#;
+        let f = &parse_flam3(text).unwrap()[0];
+        let vars = &f.scene.transforms[0].variations;
+        assert_eq!(vars.len(), 2);
+        assert!(
+            vars.iter()
+                .any(|v| v.kind == Variation::Linear && v.weight == 0.7)
+        );
+        assert!(f.report.unknown.is_empty(), "{:?}", f.report.unknown);
+        assert!(f.report.notes.iter().any(|n| n.contains("linear3D")));
+    }
+
+    #[test]
+    fn new_variation_parameters_are_read() {
+        let text = r#"<flame size="10 10"><xform weight="1" waves2="0.65"
+            waves2_freqx="3.5" waves2_scalex="0.25" waves2_freqy="2" waves2_scaley="0.1"
+            super_shape="1" super_shape_m="5" super_shape_n1="2" super_shape_holes="0.1"
+            coefs="1 0 0 1 0 0"/></flame>"#;
+        let f = &parse_flam3(text).unwrap()[0];
+        // Nur die fehlende Palette wird bemängelt.
+        assert!(f.report.unsupported_variations.is_empty() && f.report.unknown.is_empty());
+        let vars = &f.scene.transforms[0].variations;
+        let waves2 = vars.iter().find(|v| v.kind == Variation::Waves2).unwrap();
+        assert_eq!(waves2.params[..4], [3.5, 0.25, 2.0, 0.1]);
+        let shape = vars
+            .iter()
+            .find(|v| v.kind == Variation::SuperShape)
+            .unwrap();
+        // rnd, m, n1, n2 (Standard 1), n3 (Standard 1), holes
+        assert_eq!(shape.params[..6], [0.0, 5.0, 2.0, 1.0, 1.0, 0.1]);
+    }
+
+    #[test]
     fn unsupported_variations_are_reported() {
         let f = &parse_flam3(FEATURES).unwrap()[0];
-        assert_eq!(f.report.unsupported_variations.get("super_shape"), Some(&1));
-        // super_shape_m ist ein Parameter, kein unbekanntes Attribut
-        assert!(
-            f.report
-                .unknown
-                .iter()
-                .all(|u| !u.contains("super_shape_m"))
-        );
+        assert_eq!(f.report.unsupported_variations.get("wedge"), Some(&1));
+        // wedge_angle ist ein Parameter, kein unbekanntes Attribut
+        assert!(f.report.unknown.iter().all(|u| !u.contains("wedge_angle")));
         // Die unterstützten Variationen derselben Transformation bleiben erhalten
         assert_eq!(f.scene.transforms[1].variations.len(), 2);
     }
@@ -775,7 +814,7 @@ mod tests {
         let julian = f.scene.transforms[1].variations[1];
         assert_eq!(julian.kind, Variation::Julian);
         assert_eq!(julian.weight, 0.5);
-        assert_eq!(julian.params, [3.0, 0.5, 0.0, 0.0]);
+        assert_eq!(julian.params[..4], [3.0, 0.5, 0.0, 0.0]);
     }
 
     #[test]

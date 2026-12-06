@@ -146,6 +146,27 @@ pub fn kind_index(v: Variation) -> u32 {
         Variation::Ngon => 44,
         Variation::Curl => 45,
         Variation::Rectangles => 46,
+        Variation::RadialBlur => 47,
+        Variation::Pie => 48,
+        Variation::Disc2 => 49,
+        Variation::SuperShape => 50,
+        Variation::Flower => 51,
+        Variation::Conic => 52,
+        Variation::Parabola => 53,
+        Variation::Bent2 => 54,
+        Variation::Bipolar => 55,
+        Variation::Boarders => 56,
+        Variation::Butterfly => 57,
+        Variation::Cell => 58,
+        Variation::Cpow => 59,
+        Variation::Curve => 60,
+        Variation::Edisc => 61,
+        Variation::Elliptic => 62,
+        Variation::Escher => 63,
+        Variation::Foci => 64,
+        Variation::Lazysusan => 65,
+        Variation::Loonie => 66,
+        Variation::Waves2 => 67,
     }
 }
 
@@ -261,7 +282,7 @@ mod tests {
         // liest der Shader Unsinn.
         assert_eq!(std::mem::size_of::<Params>(), 80);
         assert_eq!(std::mem::size_of::<GpuXForm>(), 72);
-        assert_eq!(std::mem::size_of::<GpuVariation>(), 24);
+        assert_eq!(std::mem::size_of::<GpuVariation>(), 40);
         assert_eq!(std::mem::size_of::<ThreadState>(), 48);
     }
 
