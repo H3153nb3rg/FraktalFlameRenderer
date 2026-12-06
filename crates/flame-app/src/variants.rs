@@ -7,14 +7,21 @@
 //! läuft beides in einem eigenen Thread, genau wie die Vorschau
 //! ([`crate::preview`]). Jedes fertige Bild kommt einzeln zurück, damit sich
 //! das Raster nach und nach füllt.
+//!
+//! Jeder Klick ist auch ein Urteil: [`Preferences`] merkt sich, welche
+//! Variationen in der gewählten Szene steckten und welche in den anderen,
+//! und künftige Varianten werden danach gewürfelt. Gegen den Tunnelblick
+//! kommen die letzten Plätze im Raster aus dem „Neuland“: Dort wird
+//! bevorzugt, was bisher selten zu sehen war. Gespeichert wird das in
+//! einer kleinen Datei im Konfigurationsordner ([`preferences_path`]).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
 use eframe::egui::{self, TextureHandle, TextureOptions};
 use flame_core::Scene;
-use flame_core::genome;
+use flame_core::genome::{self, learn::Bias, learn::Preferences};
 use flame_core::render::{RenderSettings, render};
 use flame_core::rng::Rng;
 use flame_core::tonemap::{Image, tone_map};
@@ -45,6 +52,11 @@ struct Request {
     /// Die aktuelle Szene im Editor.
     base: Scene,
     seed: u64,
+    /// Nach den gelernten Vorlieben würfeln …
+    bias: Bias,
+    /// … außer auf den letzten `explore` Plätzen, dort nach diesem.
+    explore_bias: Bias,
+    explore: usize,
 }
 
 /// Eine fertige Variante.
@@ -54,6 +66,8 @@ struct Candidate {
     scene: Scene,
     /// Was daran neu ist, für den Tooltip.
     label: String,
+    /// Aus dem „Neuland“ gewürfelt?
+    explore: bool,
     image: Image,
 }
 
@@ -61,6 +75,7 @@ struct Candidate {
 struct Cell {
     scene: Scene,
     label: String,
+    explore: bool,
     texture: TextureHandle,
 }
 
@@ -75,6 +90,13 @@ pub struct Variants {
     /// Name des zweiten Elternteils beim Kreuzen (nur zur Anzeige).
     partner: Option<String>,
     message: Option<String>,
+    /// Was bisher gewählt wurde, und wo es gespeichert wird.
+    preferences: Preferences,
+    preferences_path: Option<PathBuf>,
+    /// Aus der Wahl lernen? Abschaltbar, z. B. zum Herumprobieren.
+    learn: bool,
+    /// So viele der neun Plätze kommen aus dem Neuland.
+    explore: usize,
 }
 
 impl Variants {
@@ -86,6 +108,7 @@ impl Variants {
         // Die Uhrzeit als Startwert, damit jeder Programmstart andere
         // Varianten bringt. `unwrap_or_default`: Steht die Uhr vor 1970,
         // nehmen wir eben 0.
+        let preferences_path = preferences_path();
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -99,6 +122,14 @@ impl Variants {
             cells: (0..COUNT).map(|_| None).collect(),
             partner: None,
             message: None,
+            // Fehlt die Datei (erster Start), fangen wir eben bei null an.
+            preferences: preferences_path
+                .as_deref()
+                .and_then(|p| Preferences::load(p).ok())
+                .unwrap_or_default(),
+            preferences_path,
+            learn: true,
+            explore: 2,
         }
     }
 
@@ -114,6 +145,9 @@ impl Variants {
             kind,
             base: base.clone(),
             seed: self.seed,
+            bias: self.preferences.bias(),
+            explore_bias: self.preferences.explore(),
+            explore: self.explore,
         });
     }
 
@@ -132,6 +166,7 @@ impl Variants {
             self.cells[c.index] = Some(Cell {
                 scene: c.scene,
                 label: c.label,
+                explore: c.explore,
                 texture,
             });
         }
@@ -203,12 +238,21 @@ impl Variants {
                                         cell.texture.id(),
                                         size,
                                     ));
-                                    if ui
+                                    let response = ui
                                         .add(egui::Button::image(image))
-                                        .on_hover_text(&cell.label)
-                                        .clicked()
-                                    {
-                                        chosen = Some(cell.scene.clone());
+                                        .on_hover_text(&cell.label);
+                                    if cell.explore {
+                                        // Kleines Schild oben links im Bild.
+                                        ui.painter().text(
+                                            response.rect.left_top() + egui::vec2(6.0, 5.0),
+                                            egui::Align2::LEFT_TOP,
+                                            "Neuland",
+                                            egui::FontId::proportional(11.0),
+                                            egui::Color32::from_rgb(255, 210, 120),
+                                        );
+                                    }
+                                    if response.clicked() {
+                                        chosen = Some(i);
                                     }
                                 }
                                 None => {
@@ -239,9 +283,77 @@ impl Variants {
                             }
                         }
                     });
+                self.learned(ui);
             });
         self.open = open;
-        chosen
+        // Erst nach dem Fenster merken, dann ist `self.cells` nicht mehr
+        // ausgeliehen.
+        let index = chosen?;
+        self.remember(index);
+        self.cells[index].as_ref().map(|c| c.scene.clone())
+    }
+
+    /// Merkt sich eine Wahl und speichert die Vorlieben.
+    fn remember(&mut self, chosen: usize) {
+        if !self.learn {
+            return;
+        }
+        // Nur die Plätze, die schon ein Bild hatten. `filter_map` lässt die
+        // leeren weg; die Nummer der gewählten zählt dann unter den gefüllten.
+        let shown: Vec<(usize, &Scene)> = self
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| c.as_ref().map(|c| (i, &c.scene)))
+            .collect();
+        let Some(position) = shown.iter().position(|(i, _)| *i == chosen) else {
+            return;
+        };
+        let scenes: Vec<&Scene> = shown.iter().map(|(_, s)| *s).collect();
+        self.preferences.record(&scenes, position);
+        if let Some(path) = &self.preferences_path
+            && let Err(e) = self.preferences.save(path)
+        {
+            self.message = Some(format!("Vorlieben nicht gespeichert: {e}"));
+        }
+    }
+
+    /// Der aufklappbare Abschnitt „Gelernt“.
+    fn learned(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Gelernt").show(ui, |ui| {
+            ui.checkbox(&mut self.learn, "Aus meiner Wahl lernen");
+            ui.horizontal(|ui| {
+                ui.label("Neuland");
+                ui.add(egui::Slider::new(&mut self.explore, 0..=COUNT / 2))
+                    .on_hover_text("So viele Plätze bevorzugen, was bisher selten zu sehen war");
+            });
+            let p = &self.preferences;
+            ui.small(format!("{:.0} Wahlen (ältere zählen weniger)", p.rounds));
+            let (top, bottom) = p.extremes(5);
+            let list = |items: &[(flame_core::Variation, f64)]| {
+                items
+                    .iter()
+                    .map(|(v, f)| format!("{} ×{f:.1}", v.name()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            if !top.is_empty() {
+                ui.label(format!("Gefällt: {}", list(&top)));
+            }
+            if !bottom.is_empty() {
+                ui.label(format!("Seltener: {}", list(&bottom)));
+            }
+            if ui
+                .button("Vergessen")
+                .on_hover_text("Alle gelernten Vorlieben löschen")
+                .clicked()
+            {
+                self.preferences = Preferences::default();
+                if let Some(path) = &self.preferences_path {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        });
     }
 
     fn cross_with(&mut self, path: &Path, scene: &Scene) {
@@ -271,13 +383,19 @@ fn worker(requests: &Receiver<Request>, results: &Sender<Candidate>, repaint: &d
                 Ok(None) => {}
                 Err(()) => return,
             }
-            let (scene, label) = make(&request, &mut rng);
+            let explore = index + request.explore >= COUNT;
+            let (scene, label) = make(&request, &mut rng, explore);
             let image = thumbnail(&scene);
             let candidate = Candidate {
                 generation: request.generation,
                 index,
                 scene,
-                label,
+                label: if explore {
+                    format!("Neuland · {label}")
+                } else {
+                    label
+                },
+                explore,
                 image,
             };
             if results.send(candidate).is_err() {
@@ -289,13 +407,18 @@ fn worker(requests: &Receiver<Request>, results: &Sender<Candidate>, repaint: &d
     }
 }
 
-/// Eine Variante und ihre Beschreibung.
-fn make(request: &Request, rng: &mut Rng) -> (Scene, String) {
+/// Eine Variante und ihre Beschreibung. `explore`: aus dem Neuland.
+fn make(request: &Request, rng: &mut Rng, explore: bool) -> (Scene, String) {
     let base = &request.base;
+    let bias = if explore {
+        &request.explore_bias
+    } else {
+        &request.bias
+    };
     let mut scene = match &request.kind {
-        Kind::Random => genome::random(rng, base.size),
+        Kind::Random => genome::random_biased(rng, base.size, bias),
         Kind::Mutate => {
-            let (scene, what) = genome::mutate(base, rng);
+            let (scene, what) = genome::mutate_biased(base, rng, bias);
             return (scene, format!("Verändert: {}", what.name()));
         }
         Kind::Cross(partner) => genome::crossover(base, partner, rng),
@@ -329,6 +452,28 @@ fn thumbnail(scene: &Scene) -> Image {
     tone_map(&out.histogram, scene, &settings)
 }
 
+/// Wo die gelernten Vorlieben liegen: im üblichen Ordner für
+/// Einstellungen. Windows: `%APPDATA%`, macOS: `~/Library/Application
+/// Support`, sonst `$XDG_CONFIG_HOME` oder `~/.config`. `None`, wenn keiner
+/// davon bekannt ist; dann lernt der Editor nur bis zum Schließen.
+pub fn preferences_path() -> Option<PathBuf> {
+    // `std::env::var_os` liest eine Umgebungsvariable; `filter` verwirft
+    // eine leere.
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let base = if cfg!(windows) {
+        var("APPDATA")?
+    } else if cfg!(target_os = "macos") {
+        var("HOME")?.join("Library/Application Support")
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))?
+    };
+    Some(base.join("fraktal-flame").join("vorlieben.json"))
+}
+
 /// Der neueste wartende Auftrag, ohne zu blockieren.
 fn newest(requests: &Receiver<Request>) -> Result<Option<Request>, ()> {
     let mut latest = None;
@@ -360,6 +505,9 @@ mod tests {
             kind: Kind::Mutate,
             base,
             seed: 1,
+            bias: Bias::NEUTRAL,
+            explore_bias: Bias::NEUTRAL,
+            explore: 2,
         })
         .unwrap();
         // Der Worker läuft in einem eigenen Thread, wie im Editor.
@@ -369,9 +517,49 @@ mod tests {
         drop(tx);
         handle.join().unwrap();
         assert_eq!(got.len(), COUNT);
-        assert!(got.iter().all(|c| c.label.starts_with("Verändert")));
+        assert!(got.iter().all(|c| c.label.contains("Verändert")));
+        // Die letzten beiden Plätze kommen aus dem Neuland.
+        let explored: Vec<bool> = got.iter().map(|c| c.explore).collect();
+        assert_eq!(explored.iter().filter(|&&e| e).count(), 2);
+        assert!(got.iter().all(|c| c.explore == (c.index >= COUNT - 2)));
         // Das Format der Szene bestimmt das Format der Bilder.
         assert_eq!((got[0].image.width, got[0].image.height), (160, 120));
+    }
+
+    #[test]
+    fn a_choice_is_remembered() {
+        let ctx = egui::Context::default();
+        let mut v = Variants::new(&ctx);
+        // Nichts auf die Platte schreiben und mit leeren Vorlieben beginnen.
+        v.preferences_path = None;
+        v.preferences = Preferences::default();
+        let texture = ctx.load_texture("t", egui::ColorImage::example(), TextureOptions::LINEAR);
+        let mut liked = scene();
+        for t in &mut liked.transforms {
+            t.variations = vec![flame_core::WeightedVariation::new(
+                flame_core::Variation::Julian,
+                1.0,
+            )];
+        }
+        // Platz 3 bleibt leer, Platz 5 wird gewählt.
+        for (i, cell) in v.cells.iter_mut().enumerate() {
+            if i != 3 {
+                *cell = Some(Cell {
+                    scene: if i == 5 { liked.clone() } else { scene() },
+                    label: String::new(),
+                    explore: false,
+                    texture: texture.clone(),
+                });
+            }
+        }
+        v.remember(5);
+        assert_eq!(v.preferences.total.shown, 8.0);
+        assert!(v.preferences.liking(flame_core::Variation::Julian) > 1.0);
+
+        // Abgeschaltet: nichts dazulernen.
+        v.learn = false;
+        v.remember(5);
+        assert_eq!(v.preferences.total.shown, 8.0);
     }
 
     #[test]
@@ -383,8 +571,11 @@ mod tests {
             kind: Kind::Random,
             base,
             seed: 2,
+            bias: Bias::NEUTRAL,
+            explore_bias: Bias::NEUTRAL,
+            explore: 0,
         };
-        let (s, _) = make(&request, &mut Rng::new(2));
+        let (s, _) = make(&request, &mut Rng::new(2), false);
         assert_eq!(s.tone_map.brightness, 9.0);
     }
 }

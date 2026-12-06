@@ -8,7 +8,7 @@
 //! - [`mutate`]: die aktuelle Szene an einer Stelle verändern,
 //! - [`crossover`]: zwei Szenen zu einem „Kind“ mischen.
 //!
-//! Zweierlei sorgt dafür, dass dabei möglichst oft etwas Schönes
+//! Dreierlei sorgt dafür, dass dabei möglichst oft etwas Schönes
 //! herauskommt:
 //!
 //! 1. Gewürfelt wird nicht blind, sondern mit Erfahrungswerten: welche
@@ -20,6 +20,10 @@
 //!    ein Schwerpunkt. Ein Maß für „schön“ ist das nicht, aber es sortiert
 //!    Langweiliges zuverlässig nach hinten.
 //!
+//! 3. Was im Editor gewählt wird, lernt [`learn::Preferences`] mit. Die
+//!    Varianten `random_biased` und `mutate_biased` würfeln danach,
+//!    begrenzt und mit Platz für Neuland.
+//!
 //! Alle Funktionen nehmen den Zufallsgenerator als `&mut Rng`. Gleicher Seed
 //! heißt gleiches Ergebnis, das macht die Tests reproduzierbar.
 
@@ -29,7 +33,10 @@ use crate::rng::Rng;
 use crate::scene::{Camera, FORMAT_VERSION, Filter, ToneMap};
 use crate::{Affine, Point, Scene, Transform, WeightedVariation};
 
+pub mod learn;
 pub mod taste;
+
+use learn::Bias;
 
 /// So viele Kandidatinnen werden höchstens ausprobiert.
 pub const TRIES: usize = 30;
@@ -301,8 +308,14 @@ fn spread(mut values: Vec<f64>) -> (f64, f64) {
 /// Eine ganz neue Szene. `size` ist das gewünschte Bildformat (wie
 /// [`Scene::size`]); es bestimmt, wie die Kamera ausgerichtet wird.
 pub fn random(rng: &mut Rng, size: Option<[u32; 2]>) -> Scene {
+    random_biased(rng, size, &Bias::NEUTRAL)
+}
+
+/// Wie [`random`], aber die Variationen nach `bias` gewürfelt, z. B. nach
+/// dem, was im Editor bisher gewählt wurde ([`learn::Preferences`]).
+pub fn random_biased(rng: &mut Rng, size: Option<[u32; 2]>, bias: &Bias) -> Scene {
     best_of(rng, |rng| {
-        let mut scene = random_scene(rng);
+        let mut scene = random_scene(rng, bias);
         scene.size = size;
         fit_camera(&mut scene).then_some((scene, ()))
     })
@@ -310,7 +323,7 @@ pub fn random(rng: &mut Rng, size: Option<[u32; 2]>) -> Scene {
     // Kam gar nichts heraus, ist eben auch eine schlechte Szene recht; die
     // nächste Runde im Editor bringt neue.
     .unwrap_or_else(|| {
-        let mut scene = random_scene(rng);
+        let mut scene = random_scene(rng, bias);
         scene.size = size;
         scene
     })
@@ -365,10 +378,15 @@ impl Mutation {
 /// Verändert die Szene an einer zufälligen Stelle. Die Kamera bleibt, wie
 /// sie ist, damit der gewählte Ausschnitt erhalten bleibt.
 pub fn mutate(scene: &Scene, rng: &mut Rng) -> (Scene, Mutation) {
+    mutate_biased(scene, rng, &Bias::NEUTRAL)
+}
+
+/// Wie [`mutate`]; eine neue Variation wird nach `bias` gewürfelt.
+pub fn mutate_biased(scene: &Scene, rng: &mut Rng, bias: &Bias) -> (Scene, Mutation) {
     best_of(rng, |rng| {
         let kind = pick(rng, &Mutation::ALL);
         // `?` beendet die Closure mit `None`, wenn die Veränderung nicht geht.
-        Some((mutate_with(scene, kind, rng)?, kind))
+        Some((mutate_with_bias(scene, kind, rng, bias)?, kind))
     })
     .unwrap_or_else(|| (scene.clone(), Mutation::Shape))
 }
@@ -376,6 +394,10 @@ pub fn mutate(scene: &Scene, rng: &mut Rng) -> (Scene, Mutation) {
 /// Wendet genau eine bestimmte Veränderung an. `None`, wenn sie hier nicht
 /// geht (z. B. eine Transformation entfernen, wenn es nur zwei gibt).
 pub fn mutate_with(scene: &Scene, kind: Mutation, rng: &mut Rng) -> Option<Scene> {
+    mutate_with_bias(scene, kind, rng, &Bias::NEUTRAL)
+}
+
+fn mutate_with_bias(scene: &Scene, kind: Mutation, rng: &mut Rng, bias: &Bias) -> Option<Scene> {
     let mut s = scene.clone();
     let n = s.transforms.len();
     let i = below(rng, n);
@@ -393,7 +415,7 @@ pub fn mutate_with(scene: &Scene, kind: Mutation, rng: &mut Rng) -> Option<Scene
             let j = below(rng, t.variations.len().max(1));
             let old = t.variations.get(j).copied();
             let weight = old.map_or(1.0, |v| v.weight);
-            let new = taste::random_variation(rng, weight, old.map(|v| v.kind));
+            let new = taste::random_variation(rng, weight, old.map(|v| v.kind), bias);
             match t.variations.get_mut(j) {
                 Some(v) => *v = new,
                 None => t.variations.push(new),
@@ -419,7 +441,7 @@ pub fn mutate_with(scene: &Scene, kind: Mutation, rng: &mut Rng) -> Option<Scene
             if n >= MAX_TRANSFORMS {
                 return None;
             }
-            let mut t = random_transform(rng, None);
+            let mut t = random_transform(rng, None, bias);
             t.color = rng.next_f64();
             s.transforms.push(t);
             // Die Xaos-Matrix muss mitwachsen: eine neue Spalte in jeder
@@ -547,14 +569,14 @@ fn best_of<T>(
 }
 
 /// Eine zufällige Szene, Kamera noch nicht ausgerichtet.
-fn random_scene(rng: &mut Rng) -> Scene {
+fn random_scene(rng: &mut Rng, bias: &Bias) -> Scene {
     let n = 2 + below(rng, 4); // 2 bis 5 Transformationen
     // Wie flam3-genome: oft dieselbe Variation (mit denselben Parametern)
     // für alle Transformationen, das ergibt einheitlichere Bilder.
-    let shared = (rng.next_f64() < 0.5).then(|| taste::random_variation(rng, 1.0, None));
+    let shared = (rng.next_f64() < 0.5).then(|| taste::random_variation(rng, 1.0, None, bias));
     let transforms = (0..n)
         .map(|i| {
-            let mut t = random_transform(rng, shared);
+            let mut t = random_transform(rng, shared, bias);
             // Farben gleichmäßig über die Palette verteilen.
             t.color = i as f64 / (n - 1) as f64;
             t
@@ -603,16 +625,16 @@ fn random_scene(rng: &mut Rng) -> Scene {
 /// Eine Transformation mit zufälliger Affine und einer oder zwei
 /// Variationen (oder genau `shared`, falls angegeben). Gewürfelt wird nach
 /// den Erfahrungswerten in [`taste`].
-fn random_transform(rng: &mut Rng, shared: Option<WeightedVariation>) -> Transform {
+fn random_transform(rng: &mut Rng, shared: Option<WeightedVariation>, bias: &Bias) -> Transform {
     let variations = match shared {
         Some(v) => vec![v],
         None => {
-            let first = taste::random_variation(rng, 1.0, None);
+            let first = taste::random_variation(rng, 1.0, None, bias);
             if rng.next_f64() < 0.5 {
                 vec![first]
             } else {
                 let w = 0.2 + 0.6 * rng.next_f64();
-                let second = taste::random_variation(rng, 1.0 - w, Some(first.kind));
+                let second = taste::random_variation(rng, 1.0 - w, Some(first.kind), bias);
                 vec![WeightedVariation { weight: w, ..first }, second]
             }
         }

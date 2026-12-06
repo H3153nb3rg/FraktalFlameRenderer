@@ -48,7 +48,9 @@ pub struct Param {
     pub default: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// `PartialOrd`/`Ord`: Variationen lassen sich sortieren (in der Reihenfolge
+/// der Aufzählung), z. B. für eine `BTreeSet` in [`crate::genome::learn`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Variation {
     Linear,
