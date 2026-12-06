@@ -36,8 +36,10 @@ const EPS: f64 = 1e-12;
 /// diesen Wert.
 const FLAM3_EPS: f64 = 1e-10;
 
-/// Höchstens so viele Parameter hat eine Variation (`ngon`, `pdj`).
-pub const MAX_PARAMS: usize = 4;
+/// Höchstens so viele Parameter hat eine Variation (`super_shape` hat
+/// sechs, `lazysusan` fünf). 8 lässt Platz für `mobius` und die GPU liest
+/// zwei vec4 auf einmal.
+pub const MAX_PARAMS: usize = 8;
 
 /// Ein Parameter einer Variation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,6 +98,29 @@ pub enum Variation {
     Ngon,
     Curl,
     Rectangles,
+    // Ab hier die zweite Runde aus flam3 (Nummern 36, 37 und 49 bis 66
+    // in `variations.c`, dazu 81).
+    RadialBlur,
+    Pie,
+    Disc2,
+    SuperShape,
+    Flower,
+    Conic,
+    Parabola,
+    Bent2,
+    Bipolar,
+    Boarders,
+    Butterfly,
+    Cell,
+    Cpow,
+    Curve,
+    Edisc,
+    Elliptic,
+    Escher,
+    Foci,
+    Lazysusan,
+    Loonie,
+    Waves2,
 }
 
 impl Variation {
@@ -149,11 +174,32 @@ impl Variation {
             Self::Ngon => "ngon",
             Self::Curl => "curl",
             Self::Rectangles => "rectangles",
+            Self::RadialBlur => "radial_blur",
+            Self::Pie => "pie",
+            Self::Disc2 => "disc2",
+            Self::SuperShape => "super_shape",
+            Self::Flower => "flower",
+            Self::Conic => "conic",
+            Self::Parabola => "parabola",
+            Self::Bent2 => "bent2",
+            Self::Bipolar => "bipolar",
+            Self::Boarders => "boarders",
+            Self::Butterfly => "butterfly",
+            Self::Cell => "cell",
+            Self::Cpow => "cpow",
+            Self::Curve => "curve",
+            Self::Edisc => "edisc",
+            Self::Elliptic => "elliptic",
+            Self::Escher => "escher",
+            Self::Foci => "foci",
+            Self::Lazysusan => "lazysusan",
+            Self::Loonie => "loonie",
+            Self::Waves2 => "waves2",
         }
     }
 
     /// Alle Variationen, die dieser Renderer bereits kann.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 68] = [
         Self::Linear,
         Self::Sinusoidal,
         Self::Spherical,
@@ -201,6 +247,27 @@ impl Variation {
         Self::Ngon,
         Self::Curl,
         Self::Rectangles,
+        Self::RadialBlur,
+        Self::Pie,
+        Self::Disc2,
+        Self::SuperShape,
+        Self::Flower,
+        Self::Conic,
+        Self::Parabola,
+        Self::Bent2,
+        Self::Bipolar,
+        Self::Boarders,
+        Self::Butterfly,
+        Self::Cell,
+        Self::Cpow,
+        Self::Curve,
+        Self::Edisc,
+        Self::Elliptic,
+        Self::Escher,
+        Self::Foci,
+        Self::Lazysusan,
+        Self::Loonie,
+        Self::Waves2,
     ];
 
     /// Die eigenen Parameter der Variation, meist keine. Namen wie in flam3
@@ -233,6 +300,60 @@ impl Variation {
             }
             Self::Curl => const { &[p("c1", 1.0), p("c2", 0.0)] },
             Self::Rectangles => const { &[p("x", 1.0), p("y", 1.0)] },
+            Self::RadialBlur => const { &[p("angle", 0.0)] },
+            Self::Pie => const { &[p("slices", 6.0), p("rotation", 0.0), p("thickness", 0.5)] },
+            Self::Disc2 => const { &[p("rot", 0.0), p("twist", 0.0)] },
+            Self::SuperShape => {
+                const {
+                    &[
+                        p("rnd", 0.0),
+                        p("m", 0.0),
+                        p("n1", 1.0),
+                        p("n2", 1.0),
+                        p("n3", 1.0),
+                        p("holes", 0.0),
+                    ]
+                }
+            }
+            Self::Flower => const { &[p("petals", 0.0), p("holes", 0.0)] },
+            Self::Conic => const { &[p("eccentricity", 1.0), p("holes", 0.0)] },
+            Self::Parabola => const { &[p("height", 0.0), p("width", 0.0)] },
+            Self::Bent2 => const { &[p("x", 1.0), p("y", 1.0)] },
+            Self::Bipolar => const { &[p("shift", 0.0)] },
+            Self::Cell => const { &[p("size", 1.0)] },
+            Self::Cpow => const { &[p("r", 1.0), p("i", 0.0), p("power", 1.0)] },
+            Self::Curve => {
+                const {
+                    &[
+                        p("xamp", 0.0),
+                        p("yamp", 0.0),
+                        p("xlength", 1.0),
+                        p("ylength", 1.0),
+                    ]
+                }
+            }
+            Self::Escher => const { &[p("beta", 0.0)] },
+            Self::Lazysusan => {
+                const {
+                    &[
+                        p("spin", 0.0),
+                        p("space", 0.0),
+                        p("twist", 0.0),
+                        p("x", 0.0),
+                        p("y", 0.0),
+                    ]
+                }
+            }
+            Self::Waves2 => {
+                const {
+                    &[
+                        p("freqx", 0.0),
+                        p("scalex", 0.0),
+                        p("freqy", 0.0),
+                        p("scaley", 0.0),
+                    ]
+                }
+            }
             _ => &[],
         }
     }
@@ -465,19 +586,19 @@ impl WeightedVariation {
             // 23: Kreis mit Beulen. `waves` Beulen, Radius zwischen `low`
             // und `high` mal r.
             Variation::Blob => {
-                let [low, high, waves, _] = self.params;
+                let [low, high, waves, ..] = self.params;
                 let a = x.atan2(y);
                 p * (low + (high - low) * (0.5 + 0.5 * (waves * a).sin()))
             }
             // 24: Peter de Jong.
             Variation::Pdj => {
-                let [a, b, c, d] = self.params;
+                let [a, b, c, d, ..] = self.params;
                 Point::new((a * y).sin() - (b * x).cos(), (c * x).sin() - (d * y).cos())
             }
             // 25: wie `fan`, aber mit eigenen Werten statt aus der Affinen.
             // `x` ist hier der Parameter, nicht die Koordinate.
             Variation::Fan2 => {
-                let [fx, fy, _, _] = self.params;
+                let [fx, fy, ..] = self.params;
                 let dx = PI * (fx * fx + FLAM3_EPS);
                 let half = 0.5 * dx;
                 let mut a = x.atan2(y);
@@ -490,7 +611,7 @@ impl WeightedVariation {
             // leicht von `rings` ab; sie folgt dem flam3-Code, nicht dessen
             // Kommentar.
             Variation::Rings2 => {
-                let [val, _, _, _] = self.params;
+                let [val, _, ..] = self.params;
                 let r = p.norm() + EPS;
                 let dx = val * val + FLAM3_EPS;
                 let nr = r - 2.0 * dx * ((r + dx) / (2.0 * dx)).trunc() + r * (1.0 - dx);
@@ -499,7 +620,7 @@ impl WeightedVariation {
             // 30: die Ebene gekippt (`angle` in Vierteldrehungen) und aus
             // Abstand `dist` betrachtet.
             Variation::Perspective => {
-                let [angle, dist, _, _] = self.params;
+                let [angle, dist, ..] = self.params;
                 let (vsin, vcos) = (angle * PI / 2.0).sin_cos();
                 let t = 1.0 / (dist - y * vsin);
                 Point::new(dist * x * t, dist * vcos * y * t)
@@ -507,7 +628,7 @@ impl WeightedVariation {
             // 32: allgemeine Julia-Menge: eine von |power| Wurzeln, per
             // Zufall. Hier ist der Winkel atan2(y, x), wie in flam3.
             Variation::Julian => {
-                let [power, dist, _, _] = self.params;
+                let [power, dist, ..] = self.params;
                 let n = whole_power(power);
                 let k = (n.abs() * rng.next_f64()).trunc();
                 let a = (y.atan2(x) + 2.0 * PI * k) / n;
@@ -516,7 +637,7 @@ impl WeightedVariation {
             }
             // 33: wie `julian`, aber jede zweite Wurzel gespiegelt.
             Variation::Juliascope => {
-                let [power, dist, _, _] = self.params;
+                let [power, dist, ..] = self.params;
                 let n = whole_power(power);
                 let k = (n.abs() * rng.next_f64()).trunc();
                 let theta = y.atan2(x);
@@ -530,7 +651,7 @@ impl WeightedVariation {
             }
             // 38: Vieleck mit `sides` Seiten.
             Variation::Ngon => {
-                let [sides, power, circle, corners] = self.params;
+                let [sides, power, circle, corners, ..] = self.params;
                 let r_factor = p.norm_sqr().powf(power / 2.0);
                 let theta = y.atan2(x);
                 let b = 2.0 * PI / sides;
@@ -543,7 +664,7 @@ impl WeightedVariation {
             }
             // 39: komplexe Division z / (1 + c1·z + c2·z²).
             Variation::Curl => {
-                let [c1, c2, _, _] = self.params;
+                let [c1, c2, ..] = self.params;
                 let re = 1.0 + c1 * x + c2 * (x * x - y * y);
                 let im = c1 * y + 2.0 * c2 * x * y;
                 let r = 1.0 / (re * re + im * im);
@@ -551,7 +672,7 @@ impl WeightedVariation {
             }
             // 40: spiegelt jede Koordinate in einem Raster der Breite rx, ry.
             Variation::Rectangles => {
-                let [rx, ry, _, _] = self.params;
+                let [rx, ry, ..] = self.params;
                 let fold = |v: f64, size: f64| {
                     if size == 0.0 {
                         v
@@ -560,6 +681,199 @@ impl WeightedVariation {
                     }
                 };
                 Point::new(fold(x, rx), fold(y, ry))
+            }
+            // 37: Zufallspunkt in einem von `slices` Tortenstücken.
+            Variation::Pie => {
+                let [slices, rotation, thickness, ..] = self.params;
+                // `as i64` schneidet ab wie `(int)` in C.
+                let slice = (rng.next_f64() * slices + 0.5) as i64 as f64;
+                let a = rotation + 2.0 * PI * (slice + rng.next_f64() * thickness) / slices;
+                let (s, c) = a.sin_cos();
+                Point::new(c, s) * rng.next_f64()
+            }
+            // 49: wie `disc`, aber verdreht. flam3 rechnet die Hilfswerte
+            // vorab (`disc2_precalc`); hier bei jedem Aufruf, das kostet wenig.
+            Variation::Disc2 => {
+                let [rot, twist, ..] = self.params;
+                let (mut sin_add, mut cos_add) = twist.sin_cos();
+                cos_add -= 1.0;
+                let k = if twist > 2.0 * PI {
+                    1.0 + twist - 2.0 * PI
+                } else if twist < -2.0 * PI {
+                    1.0 + twist + 2.0 * PI
+                } else {
+                    1.0
+                };
+                sin_add *= k;
+                cos_add *= k;
+                let (s, c) = (rot * PI * (x + y)).sin_cos();
+                let r = x.atan2(y) / PI;
+                Point::new(s + cos_add, c + sin_add) * r
+            }
+            // 50: die „Superformel“ von Johan Gielis: Sterne, Blüten,
+            // Vielecke mit runden oder spitzen Ecken.
+            Variation::SuperShape => {
+                let [rnd, m, n1, n2, n3, holes, ..] = self.params;
+                let r = p.norm();
+                let theta = m / 4.0 * y.atan2(x) + PI / 4.0;
+                let (st, ct) = theta.sin_cos();
+                let t = ct.abs().powf(n2) + st.abs().powf(n3);
+                let random = rng.next_f64();
+                let f = ((rnd * random + (1.0 - rnd) * r) - holes) * t.powf(-1.0 / n1) / r;
+                p * f
+            }
+            // 51: Blütenblätter mit Zufall im Radius.
+            Variation::Flower => {
+                let [petals, holes, ..] = self.params;
+                let theta = y.atan2(x);
+                p * ((rng.next_f64() - holes) * (petals * theta).cos() / p.norm())
+            }
+            // 52: Kegelschnitt (Ellipse, Parabel, Hyperbel je nach Exzentrizität).
+            Variation::Conic => {
+                let [ecc, holes, ..] = self.params;
+                let r = p.norm();
+                let ct = x / r;
+                p * ((rng.next_f64() - holes) * ecc / (1.0 + ecc * ct) / r)
+            }
+            // 53
+            Variation::Parabola => {
+                let [height, width, ..] = self.params;
+                let (s, c) = p.norm().sin_cos();
+                let px = height * s * s * rng.next_f64();
+                let py = width * c * rng.next_f64();
+                Point::new(px, py)
+            }
+            // 54: wie `bent`, aber mit einstellbaren Faktoren.
+            Variation::Bent2 => {
+                let [bx, by, ..] = self.params;
+                Point::new(
+                    if x < 0.0 { x * bx } else { x },
+                    if y < 0.0 { y * by } else { y },
+                )
+            }
+            // 55: bipolare Koordinaten. `%` ist bei f64 der Rest wie `fmod`.
+            Variation::Bipolar => {
+                let [shift, ..] = self.params;
+                let r2 = p.norm_sqr();
+                let t = r2 + 1.0;
+                let x2 = 2.0 * x;
+                let half = PI / 2.0;
+                let mut ny = 0.5 * (2.0 * y).atan2(r2 - 1.0) - half * shift;
+                if ny > half {
+                    ny = -half + (ny + half) % PI;
+                } else if ny < -half {
+                    ny = half - (half - ny) % PI;
+                }
+                Point::new(
+                    0.25 * (2.0 / PI) * ((t + x2) / (t - x2)).ln(),
+                    (2.0 / PI) * ny,
+                )
+            }
+            // 56: Kacheln mit Rand. `round_ties_even` rundet wie `rint` in C
+            // (x,5 zur geraden Zahl).
+            Variation::Boarders => {
+                let (rx, ry) = (x.round_ties_even(), y.round_ties_even());
+                let (ox, oy) = (x - rx, y - ry);
+                let (bx, by) = (ox * 0.5 + rx, oy * 0.5 + ry);
+                if rng.next_f64() >= 0.75 {
+                    Point::new(bx, by)
+                } else if ox.abs() >= oy.abs() {
+                    let s = if ox >= 0.0 { 0.25 } else { -0.25 };
+                    Point::new(bx + s, by + s * oy / ox)
+                } else {
+                    let s = if oy >= 0.0 { 0.25 } else { -0.25 };
+                    Point::new(bx + s * ox / oy, by + s)
+                }
+            }
+            // 57: Faktor 4 / √(3π).
+            Variation::Butterfly => {
+                let y2 = 2.0 * y;
+                let r = 1.302_940_031_741_119_8
+                    * ((y * x).abs() / (FLAM3_EPS + x * x + y2 * y2)).sqrt();
+                Point::new(r * x, r * y2)
+            }
+            // 58: verschiebt Rasterzellen so, dass negative und positive
+            // Zellen sich abwechseln (verzahnt).
+            Variation::Cell => {
+                let [size, ..] = self.params;
+                let cx = (x / size).floor();
+                let cy = (y / size).floor();
+                let (dx, dy) = (x - cx * size, y - cy * size);
+                let interleave = |c: f64| if c >= 0.0 { 2.0 * c } else { -(2.0 * c + 1.0) };
+                Point::new(dx + interleave(cx) * size, -(dy + interleave(cy) * size))
+            }
+            // 59: komplexe Potenz z^(r + i·i) / power, mit Zufallszweig.
+            Variation::Cpow => {
+                let [cr, ci, power, ..] = self.params;
+                let a = y.atan2(x);
+                let lnr = 0.5 * p.norm_sqr().ln();
+                let (vc, vd) = (cr / power, ci / power);
+                let branch = (power * rng.next_f64()).floor();
+                let ang = vc * a + vd * lnr + 2.0 * PI / power * branch;
+                let (s, c) = ang.sin_cos();
+                Point::new(c, s) * (vc * lnr - vd * a).exp()
+            }
+            // 60: Gaußsche Beule, in x abhängig von y und umgekehrt.
+            Variation::Curve => {
+                let [xamp, yamp, xlen, ylen, ..] = self.params;
+                let px = (xlen * xlen).max(1e-20);
+                let py = (ylen * ylen).max(1e-20);
+                Point::new(
+                    x + xamp * (-y * y / px).exp(),
+                    y + yamp * (-x * x / py).exp(),
+                )
+            }
+            // 61: elliptische Scheibe. `max(0)` und `clamp` fangen Rundungs-
+            // fehler ab, die flam3 als NaN durchlässt.
+            Variation::Edisc => {
+                let tmp = p.norm_sqr() + 1.0;
+                let tmp2 = 2.0 * x;
+                let xmax = ((tmp + tmp2).sqrt() + (tmp - tmp2).sqrt()) * 0.5;
+                let a1 = (xmax + (xmax - 1.0).max(0.0).sqrt()).ln();
+                let a2 = -(x / xmax).clamp(-1.0, 1.0).acos();
+                let (mut snv, csv) = a1.sin_cos();
+                if y > 0.0 {
+                    snv = -snv;
+                }
+                Point::new(a2.cosh() * csv, a2.sinh() * snv) * (1.0 / 11.570_346_32)
+            }
+            // 62: elliptische Koordinaten.
+            Variation::Elliptic => {
+                let tmp = p.norm_sqr() + 1.0;
+                let x2 = 2.0 * x;
+                let xmax = 0.5 * ((tmp + x2).sqrt() + (tmp - x2).sqrt());
+                let a = x / xmax;
+                let b = (1.0 - a * a).max(0.0).sqrt();
+                let ssx = (xmax - 1.0).max(0.0).sqrt();
+                let ny = (xmax + ssx).ln();
+                Point::new(a.atan2(b), if y > 0.0 { ny } else { -ny }) * (2.0 / PI)
+            }
+            // 63: Escher-artige Spirale (komplexe Potenz mit Winkel beta).
+            Variation::Escher => {
+                let [beta, ..] = self.params;
+                let a = y.atan2(x);
+                let lnr = 0.5 * p.norm_sqr().ln();
+                let (seb, ceb) = beta.sin_cos();
+                let vc = 0.5 * (1.0 + ceb);
+                let vd = 0.5 * seb;
+                let (s, c) = (vc * a + vd * lnr).sin_cos();
+                Point::new(c, s) * (vc * lnr - vd * a).exp()
+            }
+            // 64: Brennpunkte (bipolare Kurven). `+ EPS` nur gegen die
+            // Division durch null genau im Ursprung.
+            Variation::Foci => {
+                let ex = x.exp() * 0.5;
+                let enx = 0.25 / ex;
+                let (s, c) = y.sin_cos();
+                Point::new(ex - enx, s) * (1.0 / (ex + enx - c + EPS))
+            }
+            // 81: Wellen, deren Stärke man einstellt (`waves` nimmt sie aus der Affine).
+            Variation::Waves2 => {
+                let [freqx, scalex, freqy, scaley, ..] = self.params;
+                Point::new(
+                    x + scalex * (y * freqx).sin(),
+                    y + scaley * (x * freqy).sin(),
+                )
             }
 
             // Ab hier steckt das Gewicht in der Formel (siehe oben).
@@ -595,6 +909,40 @@ impl WeightedVariation {
                     diff = -30.0;
                 }
                 return Point::new(diff, diff - s * PI) * (w * x);
+            }
+            // 36: Unschärfe entlang Kreisen (Drehung) und Strahlen (Zoom).
+            // Nur der Zufallsanteil hängt vom Gewicht ab.
+            Variation::RadialBlur => {
+                let [angle, ..] = self.params;
+                let (spin, zoom) = (angle * PI / 2.0).sin_cos();
+                let g: f64 = (0..4).map(|_| rng.next_f64()).sum::<f64>() - 2.0;
+                let g = w * g;
+                let a = y.atan2(x) + spin * g;
+                let rz = zoom * g - 1.0;
+                let (s, c) = a.sin_cos();
+                return Point::new(c, s) * p.norm() + p * rz;
+            }
+            // 65: dreht eine Scheibe vom Radius w um (x, -y), außen Abstand.
+            Variation::Lazysusan => {
+                let [spin, space, twist, lx, ly, ..] = self.params;
+                let q = Point::new(x - lx, y + ly);
+                let r = q.norm();
+                let shifted = |v: Point| Point::new(v.x + lx, v.y - ly);
+                if r < w {
+                    let a = q.y.atan2(q.x) + spin + twist * (w - r);
+                    let (s, c) = a.sin_cos();
+                    return shifted(Point::new(c, s) * (w * r));
+                }
+                return shifted(q * (w * (1.0 + space / r)));
+            }
+            // 66: innerhalb des Kreises mit Radius w nach außen gestülpt.
+            Variation::Loonie => {
+                let r2 = p.norm_sqr();
+                let w2 = w * w;
+                if r2 < w2 {
+                    return p * (w * (w2 / r2 - 1.0).sqrt());
+                }
+                return p * w;
             }
         };
         unweighted * w
@@ -853,6 +1201,145 @@ mod tests {
         }
     }
 
+    /// Die zweite Runde aus flam3, an (0,3; 0,4) bzw. am angegebenen Punkt.
+    /// Werte wieder unabhängig in Python mit den Formeln aus `variations.c`
+    /// nachgerechnet. Variationen mit Zufall stehen weiter unten.
+    #[test]
+    fn second_batch_matches_flam3() {
+        // Variation, Parameter, Startpunkt, erwartetes x und y
+        type Case = (Variation, &'static [f64], (f64, f64), f64, f64);
+        let cases: [Case; 18] = [
+            (
+                Variation::Disc2,
+                &[0.7, 1.3],
+                (0.3, 0.4),
+                0.0546915,
+                0.2038022,
+            ),
+            // twist > 2π: der Sonderfall in `disc2_precalc`
+            (
+                Variation::Disc2,
+                &[0.4, 7.0],
+                (0.3, 0.4),
+                0.0712836,
+                0.3616012,
+            ),
+            // rnd = 0: ohne Zufall
+            (
+                Variation::SuperShape,
+                &[0.0, 5.0, 2.0, 1.5, 0.8, 0.1],
+                (0.3, 0.4),
+                0.2223578,
+                0.2964771,
+            ),
+            (Variation::Bent2, &[-0.5, 2.0], (-0.3, 0.4), 0.15, 0.4),
+            (Variation::Bipolar, &[0.3], (0.3, 0.4), 0.1664711, 0.4397355),
+            (Variation::Butterfly, &[], (0.3, 0.4), 0.1584802, 0.4226137),
+            (Variation::Cell, &[0.25], (0.3, 0.4), 0.55, -0.65),
+            (Variation::Cell, &[0.25], (-0.7, -0.2), 1.3, -0.3),
+            // power = 1: nur ein Zweig, kein Zufall
+            (
+                Variation::Cpow,
+                &[1.3, 0.4, 1.0],
+                (0.3, 0.4),
+                0.1679522,
+                0.2243705,
+            ),
+            (
+                Variation::Curve,
+                &[0.5, -0.3, 0.8, 1.2],
+                (0.3, 0.4),
+                0.6894004,
+                0.1181761,
+            ),
+            (Variation::Edisc, &[], (0.3, 0.4), 0.1605443, 0.0450960),
+            (Variation::Elliptic, &[], (0.3, 0.4), 0.1786543, 0.2011610),
+            (Variation::Elliptic, &[], (0.3, -0.4), 0.1786543, -0.2011610),
+            (Variation::Escher, &[0.9], (0.3, 0.4), 0.3515841, 0.1832062),
+            (Variation::Foci, &[], (0.3, 0.4), 2.4503248, 3.1334576),
+            (
+                Variation::Waves2,
+                &[2.0, 0.3, 3.0, 0.2],
+                (0.3, 0.4),
+                0.5152068,
+                0.5566654,
+            ),
+            // Gewicht 1: Punkt liegt innerhalb der Scheibe bzw. des Kreises
+            (
+                Variation::Lazysusan,
+                &[0.5, 0.3, 0.7, 0.1, -0.2],
+                (0.3, 0.4),
+                0.0392109,
+                0.4762330,
+            ),
+            (Variation::Loonie, &[], (0.3, 0.4), 0.5196152, 0.6928203),
+        ];
+        for (kind, params, (px, py), x, y) in cases {
+            let q = with_params(kind, params).apply(
+                Point::new(px, py),
+                &Affine::IDENTITY,
+                &mut Rng::new(1),
+            );
+            assert!(
+                (q.x - x).abs() < 1e-6 && (q.y - y).abs() < 1e-6,
+                "{} {params:?}: ({}, {}) statt ({x}, {y})",
+                kind.name(),
+                q.x,
+                q.y
+            );
+        }
+        // Gewicht nicht 1: lazysusan außerhalb der Scheibe, loonie außerhalb
+        // des Kreises.
+        let outside = |kind: Variation, params: &[f64], w: f64| {
+            let mut v = with_params(kind, params);
+            v.weight = w;
+            v.apply(Point::new(0.3, 0.4), &Affine::IDENTITY, &mut Rng::new(1))
+        };
+        let q = outside(Variation::Lazysusan, &[0.5, 0.3, 0.7, 0.1, -0.2], 0.3);
+        assert!(
+            (q.x - 0.1229099).abs() < 1e-6 && (q.y - 0.2817015).abs() < 1e-6,
+            "{q:?}"
+        );
+        let q = outside(Variation::Loonie, &[], 0.4);
+        assert!(
+            (q.x - 0.12).abs() < 1e-9 && (q.y - 0.16).abs() < 1e-9,
+            "{q:?}"
+        );
+    }
+
+    /// Variationen der zweiten Runde mit Zufall: Statt fester Werte gelten
+    /// Grenzen, die aus den Formeln folgen.
+    #[test]
+    fn second_batch_random_ones_stay_in_shape() {
+        let p = Point::new(0.3, 0.4);
+        let mut rng = Rng::new(5);
+        for _ in 0..1000 {
+            let mut run = |kind: Variation, params: &[f64]| {
+                with_params(kind, params).apply(p, &Affine::IDENTITY, &mut rng)
+            };
+            // pie: Punkt in der Einheitsscheibe
+            assert!(run(Variation::Pie, &[6.0, 0.3, 0.5]).norm() <= 1.0);
+            // flower und conic: auf der Geraden durch den Ursprung und p
+            let q = run(Variation::Flower, &[5.0, 0.1]);
+            assert!((q.x * p.y - q.y * p.x).abs() < 1e-12);
+            let q = run(Variation::Conic, &[0.7, 0.1]);
+            assert!((q.x * p.y - q.y * p.x).abs() < 1e-12);
+            // parabola: x in [0, height·sin²r], y in [0, width·cos r]
+            let q = run(Variation::Parabola, &[1.0, 1.0]);
+            let r = p.norm();
+            assert!((0.0..=r.sin().powi(2)).contains(&q.x) && (0.0..=r.cos()).contains(&q.y));
+            // cpow mit power 3: einer der drei Zweige, alle gleich lang
+            let q = run(Variation::Cpow, &[1.0, 0.0, 3.0]);
+            assert!((q.norm() - r.powf(1.0 / 3.0)).abs() < 1e-9);
+            // radial_blur mit Gewicht 1 und Winkel 0 (reiner Zoom): auf dem Strahl
+            let q = run(Variation::RadialBlur, &[0.0]);
+            assert!((q.x * p.y - q.y * p.x).abs() < 1e-12);
+            // boarders: höchstens eine halbe Kachel plus ¼ vom Raster entfernt
+            let q = run(Variation::Boarders, &[]);
+            assert!(q.x.abs() <= 0.5 && q.y.abs() <= 0.5, "{q:?}");
+        }
+    }
+
     /// Komplexe Potenz z^n durch wiederholtes Multiplizieren (n > 0) bzw.
     /// Kehrwert davon (n < 0).
     fn complex_power(z: Point, n: i32) -> Point {
@@ -907,7 +1394,7 @@ mod tests {
     fn missing_params_get_defaults_and_unknown_ones_fail() {
         let v: WeightedVariation =
             serde_json::from_str(r#"{"kind":"ngon","weight":1,"params":{"sides":6}}"#).unwrap();
-        assert_eq!(v.params, [6.0, 3.0, 1.0, 2.0]);
+        assert_eq!(v.params[..4], [6.0, 3.0, 1.0, 2.0]);
         let err = serde_json::from_str::<WeightedVariation>(
             r#"{"kind":"ngon","weight":1,"params":{"side":6}}"#,
         )
@@ -955,7 +1442,7 @@ mod tests {
         for v in Variation::ALL {
             assert_eq!(Variation::from_name(v.name()), Some(v));
         }
-        assert_eq!(Variation::from_name("super_shape"), None);
+        assert_eq!(Variation::from_name("wedge"), None);
         assert_eq!(
             Variation::from_name("gaussian_blur"),
             Some(Variation::GaussianBlur)

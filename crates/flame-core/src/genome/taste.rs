@@ -67,7 +67,22 @@ pub fn variation_weight(v: Variation) -> f64 {
         | V::Blob
         | V::Rectangles
         | V::Tangent
-        | V::Cross => 1.5,
+        | V::Cross
+        | V::Disc2
+        | V::SuperShape
+        | V::Bent2
+        | V::Bipolar
+        | V::Boarders
+        | V::Butterfly
+        | V::Cell
+        | V::Cpow
+        | V::Curve
+        | V::Edisc
+        | V::Elliptic
+        | V::Escher
+        | V::Foci
+        | V::Lazysusan
+        | V::Waves2 => 1.5,
         // Zufall oder harte Striche: ergeben meist Nebel. Selten, aber nicht
         // nie, als Würze.
         V::Noise
@@ -78,7 +93,13 @@ pub fn variation_weight(v: Variation) -> f64 {
         | V::Rays
         | V::Blade
         | V::Twintrian
-        | V::Secant2 => 0.3,
+        | V::Secant2
+        | V::RadialBlur
+        | V::Pie
+        | V::Flower
+        | V::Conic
+        | V::Parabola
+        | V::Loonie => 0.3,
     }
 }
 
@@ -121,6 +142,42 @@ pub fn ranges(v: Variation) -> &'static [Range] {
         Variation::Ngon => const { &[whole(3.0, 9.0), r(1.0, 4.0), r(0.0, 1.5), r(0.0, 1.5)] },
         Variation::Curl => const { &[r(-1.0, 1.0), r(-0.5, 0.5)] },
         Variation::Rectangles => const { &[r(0.1, 1.0), r(0.1, 1.0)] },
+        Variation::RadialBlur => const { &[r(-1.0, 1.0)] },
+        Variation::Pie => const { &[whole(3.0, 12.0), r(0.0, 2.0 * PI), r(0.2, 0.9)] },
+        Variation::Disc2 => const { &[r(-2.0, 2.0), r(-3.0, 3.0)] },
+        Variation::SuperShape => {
+            const {
+                &[
+                    r(0.0, 0.3),
+                    whole(2.0, 10.0),
+                    r(0.5, 5.0),
+                    r(0.5, 5.0),
+                    r(0.5, 5.0),
+                    r(0.0, 0.3),
+                ]
+            }
+        }
+        Variation::Flower => const { &[whole(2.0, 12.0), r(0.0, 0.5)] },
+        Variation::Conic => const { &[r(0.2, 1.0), r(0.0, 0.5)] },
+        Variation::Parabola => const { &[r(0.5, 1.5), r(0.5, 1.5)] },
+        Variation::Bent2 => const { &[r(-2.0, 2.0), r(-2.0, 2.0)] },
+        Variation::Bipolar => const { &[r(-1.0, 1.0)] },
+        Variation::Cell => const { &[r(0.2, 2.0)] },
+        Variation::Cpow => const { &[r(0.5, 2.0), r(-1.0, 1.0), whole(1.0, 6.0)] },
+        Variation::Curve => const { &[r(-1.0, 1.0), r(-1.0, 1.0), r(0.5, 2.0), r(0.5, 2.0)] },
+        Variation::Escher => const { &[r(-PI, PI)] },
+        Variation::Lazysusan => {
+            const {
+                &[
+                    r(-PI, PI),
+                    r(-1.0, 1.0),
+                    r(-1.0, 1.0),
+                    r(-0.5, 0.5),
+                    r(-0.5, 0.5),
+                ]
+            }
+        }
+        Variation::Waves2 => const { &[r(1.0, 6.0), r(0.1, 0.5), r(1.0, 6.0), r(0.1, 0.5)] },
         _ => &[],
     }
 }
