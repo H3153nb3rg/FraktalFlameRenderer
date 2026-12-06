@@ -20,6 +20,8 @@
 
 use std::f64::consts::PI;
 
+use serde::{Deserialize, Serialize};
+
 use crate::scene::{Camera, Filter, ToneMap, symmetry_transforms};
 use crate::variation::MAX_PARAMS;
 use crate::{Affine, Point, Scene, Transform, Variation, WeightedVariation};
@@ -169,6 +171,96 @@ impl MotionBlur {
                 f64::from(frame) + self.shutter * offset
             })
             .collect()
+    }
+}
+
+/// Eine ganze Animation zum Speichern: Schlüsselbilder plus Einstellungen.
+/// So speichert der Editor sie als JSON-Datei.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Animation {
+    pub format_version: u32,
+    pub keys: Vec<Scene>,
+    pub loop_frames: u32,
+    pub transition_frames: u32,
+    #[serde(default)]
+    pub closed: bool,
+    /// Bilder pro Sekunde im Video.
+    pub fps: f64,
+    /// Zeitpunkte pro Bild für die Bewegungsunschärfe (1 = aus).
+    #[serde(default = "one")]
+    pub motion_blur: u32,
+    #[serde(default = "half")]
+    pub shutter: f64,
+}
+
+// serde braucht für `default = "…"` eine Funktion, keinen Wert.
+fn one() -> u32 {
+    1
+}
+
+fn half() -> f64 {
+    0.5
+}
+
+impl Default for Animation {
+    fn default() -> Self {
+        Self {
+            format_version: crate::scene::FORMAT_VERSION,
+            keys: Vec::new(),
+            loop_frames: 120,
+            transition_frames: 60,
+            closed: true,
+            fps: 30.0,
+            motion_blur: 1,
+            shutter: 0.5,
+        }
+    }
+}
+
+impl Animation {
+    pub fn sequence(&self) -> Sequence {
+        Sequence {
+            loop_frames: self.loop_frames,
+            transition_frames: self.transition_frames,
+            closed: self.closed,
+        }
+    }
+
+    pub fn blur(&self) -> MotionBlur {
+        MotionBlur {
+            samples: self.motion_blur.max(1),
+            shutter: self.shutter,
+        }
+    }
+
+    pub fn frame_count(&self) -> u32 {
+        self.sequence().frame_count(self.keys.len())
+    }
+
+    /// Dauer in Sekunden.
+    pub fn seconds(&self) -> f64 {
+        f64::from(self.frame_count()) / self.fps
+    }
+
+    /// Prüft Version, Einstellungen und jedes Schlüsselbild.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.format_version != crate::scene::FORMAT_VERSION {
+            return Err(format!(
+                "Animationsformat Version {} wird nicht unterstützt",
+                self.format_version
+            ));
+        }
+        if !self.fps.is_finite() || self.fps <= 0.0 {
+            return Err("Bilder pro Sekunde müssen größer als 0 sein".into());
+        }
+        if !(0.0..=1.0).contains(&self.shutter) {
+            return Err("Verschluss muss zwischen 0 und 1 liegen".into());
+        }
+        for (i, key) in self.keys.iter().enumerate() {
+            key.validate()
+                .map_err(|e| format!("Schlüsselbild {}: {e}", i + 1))?;
+        }
+        Ok(())
     }
 }
 
@@ -785,6 +877,30 @@ mod tests {
         }
         // Die Bewegung selbst ist aber verschieden.
         assert_ne!(samples[0].transforms, samples[4].transforms);
+    }
+
+    #[test]
+    fn animation_file_round_trip() {
+        let anim = Animation {
+            keys: vec![sierpinski(), spiral()],
+            motion_blur: 4,
+            ..Animation::default()
+        };
+        anim.validate().unwrap();
+        let text = serde_json::to_string(&anim).unwrap();
+        let back: Animation = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, anim);
+        assert_eq!(anim.frame_count(), 2 * (120 + 60));
+        assert!(close(anim.seconds(), 12.0));
+
+        // Fehlen die optionalen Felder, gelten die Standardwerte.
+        let minimal =
+            r#"{"format_version":1,"keys":[],"loop_frames":10,"transition_frames":5,"fps":25}"#;
+        let m: Animation = serde_json::from_str(minimal).unwrap();
+        assert_eq!((m.closed, m.motion_blur, m.shutter), (false, 1, 0.5));
+
+        let bad = Animation { fps: 0.0, ..anim };
+        assert!(bad.validate().is_err());
     }
 
     #[test]

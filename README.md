@@ -182,6 +182,19 @@ schneller Bewegung sieht man einzelne Kopien; dann helfen mehr Zeitpunkte.
 
 ![Links ohne, rechts mit Bewegungsunschärfe (12 Zeitpunkte, Verschluss 1)](docs/bewegungsunschaerfe.jpg)
 
+**Im Editor:** *Animation → Zeitleiste* blendet unten eine Zeitleiste ein.
+„+ Szene anhängen“ nimmt die Szene im Editor als Schlüsselbild auf; ein
+Klick auf ein Schlüsselbild springt dorthin, holt es zum Bearbeiten in den
+Editor oder ersetzt es durch die bearbeitete Fassung. Mit dem
+Schieberegler oder „Abspielen“ zeigt die Vorschau die Animation (beim
+Abspielen in der schnellsten Vorschaustufe). „Speichern …“ legt die ganze
+Animation als JSON ab; die Datei lässt sich im Editor wieder öffnen und
+auch direkt an `flame-cli animate` geben, etwa für einen langen Lauf über
+Nacht. Ihre Einstellungen gelten dort, soweit auf der Kommandozeile nichts
+anderes steht. „Video rendern …“ erzeugt das Video aus dem Editor heraus.
+
+![Editor mit Zeitleiste: drei Schlüsselbilder, Bild 164 in der Vorschau](docs/zeitleiste.jpg)
+
 ### Referenzbilder
 
 `cargo test` rendert die Szenen in `crates/flame-core/tests/reference.rs`
@@ -211,7 +224,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 3. Editor mit egui
 4. Druck: 360/720 ppi, 16-Bit-TIFF mit ICC-Profil, Checkpoints (fertig)
 5. Ausbau der Variationen (Portierung aus Fractorium und flam3); 47 sind da, darunter die ersten mit eigenen Parametern; als Nächstes weitere aus flam3 (super_shape, disc2, flower, …)
-6. Animation und MP4-Export: Überblenden und Drehen als Bildfolge ist da, ebenso Videos direkt über ffmpeg und Bewegungsunschärfe; als Nächstes eine Zeitleiste im Editor
+6. Animation und MP4-Export: Überblenden und Drehen als Bildfolge ist da, ebenso Videos direkt über ffmpeg, Bewegungsunschärfe und eine Zeitleiste im Editor; offen sind noch weichere Kurven über mehrere Schlüsselbilder (Catmull-Rom)
 
 ## Lizenz
 

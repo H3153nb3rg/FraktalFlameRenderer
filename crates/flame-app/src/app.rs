@@ -16,6 +16,7 @@ use crate::history::History;
 use crate::palette_editor::PaletteEditor;
 use crate::panels;
 use crate::preview::{Frame, Job, Preview, QUALITY_STEPS};
+use crate::timeline::{self, Action, Timeline};
 use crate::variants::Variants;
 use crate::view;
 
@@ -35,6 +36,9 @@ pub struct App {
     /// Was zuletzt an die Vorschau ging; nur bei Änderungen neu rendern.
     requested: Option<(Scene, u32, u32)>,
     texture: Option<TextureHandle>,
+    /// Auftragsnummer des angezeigten Bildes. Gleich `generation` heißt:
+    /// Die Vorschau zeigt den neuesten Stand (wichtig fürs Abspielen).
+    shown_generation: u64,
     /// Infos zum angezeigten Bild für die Statuszeile.
     shown: Option<(f64, f64, bool)>,
     message: Option<String>,
@@ -42,6 +46,7 @@ pub struct App {
     export: ExportDialog,
     variants: Variants,
     palette: PaletteEditor,
+    timeline: Timeline,
 }
 
 /// Einstellungen und Zustand des Fensters „Bild rendern“.
@@ -94,12 +99,14 @@ impl App {
             export: ExportDialog::default(),
             variants,
             palette: PaletteEditor::new(),
+            timeline: Timeline::new(),
             scene: start,
             path: None,
             preview,
             generation: 0,
             requested: None,
             texture: None,
+            shown_generation: 0,
             shown: None,
             message: None,
         };
@@ -110,6 +117,11 @@ impl App {
     }
 
     fn open(&mut self, path: &Path) {
+        // Eine gespeicherte Animation geht in die Zeitleiste.
+        if let Ok(animation) = timeline::load_animation(path) {
+            self.timeline.set_animation(animation, path);
+            return;
+        }
         match load(path) {
             Ok(scene) => {
                 self.history.reset(&scene);
@@ -140,7 +152,7 @@ impl App {
                 if ui.button("Öffnen …").clicked() {
                     // rfd zeigt den Dateidialog des Betriebssystems.
                     if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Szenen", &["json", "flame", "flam3"])
+                        .add_filter("Szenen und Animationen", &["json", "flame", "flam3"])
                         .pick_file()
                     {
                         self.open(&path);
@@ -161,6 +173,9 @@ impl App {
                         self.export.width = w;
                     }
                 }
+            });
+            ui.menu_button("Animation", |ui| {
+                ui.checkbox(&mut self.timeline.open, "Zeitleiste");
             });
             ui.menu_button("Bearbeiten", |ui| {
                 if ui.button("Varianten …").clicked() {
@@ -201,10 +216,7 @@ impl App {
 
     /// Seitenverhältnis Höhe / Breite aus der Szene (quadratisch ohne Angabe).
     fn aspect(&self) -> f32 {
-        match self.scene.size {
-            Some([w, h]) if w > 0 => h as f32 / w as f32,
-            _ => 1.0,
-        }
+        aspect_of(&self.scene)
     }
 
     /// Das Fenster „Bild rendern“.
@@ -312,21 +324,27 @@ impl App {
         if width == 0 || height == 0 {
             return;
         }
+        // Entweder ein Bild der Animation oder die Szene im Editor.
+        // `unwrap_or_else` rechnet die Alternative nur aus, wenn sie gebraucht wird.
+        let scene = self
+            .timeline
+            .shown_scene()
+            .unwrap_or_else(|| self.scene.clone());
         // Ungültige Szenen (z. B. alle Gewichte 0) nicht rendern.
-        if let Err(e) = self.scene.validate() {
+        if let Err(e) = scene.validate() {
             self.message = Some(format!("Szene ungültig: {e}"));
             return;
         }
         // `matches!` prüft ein Muster; hier: Ist das genau der letzte Auftrag?
-        if matches!(&self.requested, Some((s, w, h)) if *s == self.scene && *w == width && *h == height)
+        if matches!(&self.requested, Some((s, w, h)) if *s == scene && *w == width && *h == height)
         {
             return;
         }
         self.generation += 1;
-        self.requested = Some((self.scene.clone(), width, height));
+        self.requested = Some((scene.clone(), width, height));
         self.preview.request(Job {
             generation: self.generation,
-            scene: self.scene.clone(),
+            scene,
             width,
             height,
         });
@@ -346,7 +364,7 @@ impl App {
         };
         // Veraltete Bilder trotzdem zeigen: besser als ein leeres Fenster,
         // während das neue noch rechnet.
-        let _ = generation;
+        self.shown_generation = generation;
         let color = to_color_image(&image);
         match &mut self.texture {
             Some(t) => t.set(color, TextureOptions::LINEAR),
@@ -388,7 +406,11 @@ impl App {
     fn canvas(&mut self, ui: &mut egui::Ui) {
         // Die größte Fläche im Seitenverhältnis der Szene, mittig.
         let space = ui.available_rect_before_wrap();
-        let aspect = self.aspect();
+        // Zeigt die Vorschau die Animation, gilt deren Format.
+        let aspect = self
+            .timeline
+            .shown_scene()
+            .map_or_else(|| self.aspect(), |s| aspect_of(&s));
         let width = space.width().min(space.height() / aspect);
         let size = egui::vec2(width, width * aspect);
         let rect = egui::Rect::from_center_size(space.center(), size);
@@ -407,6 +429,11 @@ impl App {
                 .image(texture.id(), rect, uv, egui::Color32::WHITE);
         }
 
+        // Zeigt die Vorschau die Animation, gibt es nichts zu verschieben:
+        // Die Kamera gehört dann den Schlüsselbildern.
+        if self.timeline.shown_scene().is_some() {
+            return;
+        }
         // Ziehen verschiebt, Mausrad zoomt. Gerechnet wird in Bildschirm-
         // punkten; `rect.width()` ist die angezeigte Bildbreite.
         if response.dragged() {
@@ -434,6 +461,16 @@ impl eframe::App for App {
 
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
+        if self.timeline.open {
+            // Nach der Statuszeile angelegt, also direkt darüber.
+            egui::Panel::bottom("timeline").show(ui, |ui| {
+                if let Some(Action::Edit(scene)) = self.timeline.show(ui, &self.scene) {
+                    // Wie eine Änderung von Hand: Strg+Z holt die vorige Szene zurück.
+                    self.scene = scene;
+                    self.message = None;
+                }
+            });
+        }
         egui::Panel::left("scene")
             .resizable(true)
             .default_size(320.0)
@@ -445,11 +482,22 @@ impl eframe::App for App {
                     });
                     if panels::scene_editor(ui, &mut self.scene, &mut self.palette) {
                         self.message = None;
+                        // Wer an der Szene dreht, will sie auch sehen.
+                        self.timeline.active = false;
+                        self.timeline.playing = false;
                     }
                 });
             });
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
         self.export_window(&ctx);
+        self.timeline.video_window(&ctx);
+        let now = ctx.input(|i| i.time);
+        self.timeline
+            .tick(now, self.shown_generation == self.generation);
+        if self.timeline.playing {
+            // Beim Abspielen ohne Mausbewegung weiterzeichnen.
+            ctx.request_repaint();
+        }
         if let Some(chosen) = self.variants.show(&ctx, &self.scene) {
             // Wie jede andere Änderung: Der Verlauf schreibt sie fest, und
             // Strg+Z holt die vorige Szene zurück.
@@ -489,6 +537,14 @@ pub fn load(path: &Path) -> Result<Scene, String> {
         .validate()
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(scene)
+}
+
+/// Seitenverhältnis Höhe / Breite einer Szene (quadratisch ohne Angabe).
+fn aspect_of(scene: &Scene) -> f32 {
+    match scene.size {
+        Some([w, h]) if w > 0 => h as f32 / w as f32,
+        _ => 1.0,
+    }
 }
 
 /// Unser Bild (f32, 0 bis 1) als 8-Bit-Farbbild für egui.

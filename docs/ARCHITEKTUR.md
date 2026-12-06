@@ -214,6 +214,15 @@ die Karte nie leerläuft.
   Filter und Tone Mapping kommen vom Bild selbst, damit alle Teile
   dasselbe Histogramm haben. Auf der GPU wandert das Histogramm zwischen
   zwei Zeitpunkten einmal in den Hauptspeicher; für Videogrößen billig.
+- `Animation` ist die Datei dazu: Schlüsselbilder plus `loop_frames`,
+  `transition_frames`, `closed`, `fps`, `motion_blur`, `shutter` als JSON.
+  Der Editor speichert sie, `flame-cli animate` erkennt sie am Feld `keys`.
+- Zeitleiste im Editor (`flame-app/src/timeline.rs`): Der Editor bearbeitet
+  weiter genau eine Szene, die Zeitleiste hält Kopien als Schlüsselbilder.
+  Ist sie aktiv, bekommt die Vorschau statt der Editor-Szene
+  `Sequence::frame` des aktuellen Bildes. Beim Abspielen geht es erst
+  weiter, wenn die Vorschau das aktuelle Bild gezeigt hat; das Video
+  rendert ein eigener Thread mit eigener GPU.
 - Noch offen: Catmull-Rom-Kurven über mehrere Schlüsselbilder.
 
 ## Speicherbedarf (Histogramm, 16 Byte pro Pixel)
