@@ -323,7 +323,7 @@ fn parse_xform(
             }
             _ if is_variation_parameter(key) => {
                 xf.params
-                    .insert(key.to_string(), number(value, element, key)?);
+                    .insert(parameter_name(key), number(value, element, key)?);
             }
             _ => {
                 report.unknown.insert(format!("<{element}> {key}"));
@@ -650,15 +650,30 @@ fn is_flam3_variation(name: &str) -> bool {
 }
 
 /// Parameter heißen `<variation>_<name>`, z. B. `julian_power`. Ausnahme sind
-/// die Möbius-Parameter `Re_A` … `Im_D`.
+/// ältere Namen, die flam3 ebenfalls liest, siehe [`parameter_name`].
 fn is_variation_parameter(name: &str) -> bool {
-    if name.starts_with("Re_") || name.starts_with("Im_") {
+    if name.starts_with("Re_") || name.starts_with("Im_") || name.starts_with("oscope_") {
         return true;
     }
     FLAM3_VARIATIONS.iter().any(|v| {
         name.strip_prefix(v)
             .is_some_and(|rest| rest.starts_with('_'))
     })
+}
+
+/// Der heutige Name eines Parameters. flam3 liest auch zwei ältere
+/// Schreibweisen: `oscope_frequency` für `oscilloscope_frequency` und
+/// `Re_A` … `Im_D` für `mobius_re_a` … `mobius_im_d`.
+fn parameter_name(key: &str) -> String {
+    if let Some(rest) = key.strip_prefix("oscope_") {
+        return format!("oscilloscope_{rest}");
+    }
+    for (old, new) in [("Re_", "re"), ("Im_", "im")] {
+        if let Some(letter) = key.strip_prefix(old) {
+            return format!("mobius_{new}_{}", letter.to_lowercase());
+        }
+    }
+    key.to_string()
 }
 
 fn number(value: &str, element: &str, attribute: &str) -> Result<f64, ImportError> {
@@ -799,13 +814,35 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_variations_are_reported() {
+    fn every_flam3_variation_is_supported() {
+        // Seit der dritten Runde kann der Renderer alle Variationen aus
+        // flam3; `unsupported_variations` bleibt für künftige Namen.
+        for name in FLAM3_VARIATIONS {
+            assert!(Variation::from_name(name).is_some(), "{name}");
+        }
         let f = &parse_flam3(FEATURES).unwrap()[0];
-        assert_eq!(f.report.unsupported_variations.get("wedge"), Some(&1));
-        // wedge_angle ist ein Parameter, kein unbekanntes Attribut
-        assert!(f.report.unknown.iter().all(|u| !u.contains("wedge_angle")));
-        // Die unterstützten Variationen derselben Transformation bleiben erhalten
-        assert_eq!(f.scene.transforms[1].variations.len(), 2);
+        assert!(f.report.unsupported_variations.is_empty());
+        let wedge = f.scene.transforms[1].variations[2];
+        assert_eq!(wedge.kind, Variation::Wedge);
+        // angle, hole, count (Standard 1), swirl
+        assert_eq!(wedge.params[..4], [4.0, 0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn old_parameter_names_are_understood() {
+        // Ältere Dateien schreiben oscope_… statt oscilloscope_… und
+        // Re_A … Im_D statt mobius_re_a … mobius_im_d.
+        let text = r#"<flame size="10 10"><xform weight="1" oscilloscope="1"
+            oscope_frequency="2" mobius="1" Re_A="0.5" Im_D="-0.25"
+            coefs="1 0 0 1 0 0"/></flame>"#;
+        let f = &parse_flam3(text).unwrap()[0];
+        assert!(f.report.unknown.is_empty(), "{:?}", f.report.unknown);
+        let vars = &f.scene.transforms[0].variations;
+        assert_eq!(vars[0].kind, Variation::Oscilloscope);
+        assert_eq!(vars[0].params[1], 2.0);
+        assert_eq!(vars[1].kind, Variation::Mobius);
+        assert_eq!(vars[1].params[0], 0.5);
+        assert_eq!(vars[1].params[7], -0.25);
     }
 
     #[test]

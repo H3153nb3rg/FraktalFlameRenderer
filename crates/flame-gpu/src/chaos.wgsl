@@ -203,6 +203,37 @@ const FOCI: u32 = 64u;
 const LAZYSUSAN: u32 = 65u;
 const LOONIE: u32 = 66u;
 const WAVES2: u32 = 67u;
+const PRE_BLUR: u32 = 68u;
+const MODULUS: u32 = 69u;
+const OSCILLOSCOPE: u32 = 70u;
+const POLAR2: u32 = 71u;
+const POPCORN2: u32 = 72u;
+const SCRY: u32 = 73u;
+const SEPARATION: u32 = 74u;
+const SPLIT: u32 = 75u;
+const SPLITS: u32 = 76u;
+const STRIPES: u32 = 77u;
+const WEDGE: u32 = 78u;
+const WEDGE_JULIA: u32 = 79u;
+const WEDGE_SPH: u32 = 80u;
+const WHORL: u32 = 81u;
+const EXP: u32 = 82u;
+const LOG: u32 = 83u;
+const SIN: u32 = 84u;
+const COS: u32 = 85u;
+const TAN: u32 = 86u;
+const SEC: u32 = 87u;
+const CSC: u32 = 88u;
+const COT: u32 = 89u;
+const SINH: u32 = 90u;
+const COSH: u32 = 91u;
+const TANH: u32 = 92u;
+const SECH: u32 = 93u;
+const CSCH: u32 = 94u;
+const COTH: u32 = 95u;
+const AUGER: u32 = 96u;
+const FLUX: u32 = 97u;
+const MOBIUS: u32 = 98u;
 
 // ---------------------------------------------------------------------------
 // Zufallszahlen: xoshiro128**, die 32-Bit-Schwester des CPU-Generators.
@@ -313,8 +344,39 @@ fn apply_variation(v: Variation, p: vec2<f32>, t: XForm, rng: ptr<function, vec4
             }
             return w * p;
         }
+        case PRE_BLUR: {
+            // Verschiebt den Punkt schon vorher, siehe `apply_xform`.
+            return vec2(0.0);
+        }
+        case SCRY: {
+            let t = dot(p, p);
+            return p / (sqrt(t) * (t + 1.0 / (w + FLAM3_EPS)) + EPS);
+        }
+        case WHORL: {
+            let r = length(p);
+            let twist = select(v.params[1], v.params[0], r < w);
+            let a = atan2(y, x) + twist / (w - r);
+            return (w * r) * vec2(cos(a), sin(a));
+        }
+        case FLUX: {
+            let xpw = x + w;
+            let xmw = x - w;
+            let ratio = sqrt(y * y + xpw * xpw) / (sqrt(y * y + xmw * xmw) + EPS);
+            let avgr = w * (2.0 + v.params[0]) * sqrt(ratio);
+            let avga = (atan2(y, xmw) - atan2(y, xpw)) * 0.5;
+            return avgr * vec2(cos(avga), sin(avga));
+        }
         default: {
-            return w * unweighted(v, p, t, rng);
+            // Eine Variable statt `if … { return }` mit zweitem `return`:
+            // Der DirectX-Compiler (FXC) hält Letzteres sonst für einen Weg
+            // ohne Rückgabewert und bricht ab.
+            var q: vec2<f32>;
+            if v.kind >= MODULUS {
+                q = unweighted_rest(v, p, rng);
+            } else {
+                q = unweighted(v, p, t, rng);
+            }
+            return w * q;
         }
     }
 }
@@ -659,6 +721,146 @@ fn unweighted(v: Variation, p: vec2<f32>, t: XForm, rng: ptr<function, vec4<u32>
     }
 }
 
+// Die dritte Runde aus flam3 (modulus bis mobius) in einer eigenen Funktion.
+// Grund: lavapipe (Vulkan in Software, mit dem die Tests laufen) rechnet in
+// einem `switch` mit mehr als etwa 75 Fällen die hinteren falsch. Zwei
+// kleinere `switch` umgehen das.
+fn unweighted_rest(v: Variation, p: vec2<f32>, rng: ptr<function, vec4<u32>>) -> vec2<f32> {
+    let x = p.x;
+    let y = p.y;
+    let k = v.params;
+    switch v.kind {
+        case MODULUS: {
+            return vec2(modulus(x, k[0]), modulus(y, k[1]));
+        }
+        case OSCILLOSCOPE: {
+            let wave = cos(2.0 * PI * k[1] * x);
+            let envelope = select(k[2] * exp(-abs(x) * k[3]), k[2], k[3] == 0.0);
+            let tt = envelope * wave + k[0];
+            return select(p, vec2(x, -y), abs(y) <= tt);
+        }
+        case POLAR2: {
+            return vec2(atan2(x, y), 0.5 * log(dot(p, p) + EPS)) / PI;
+        }
+        case POPCORN2: {
+            return vec2(x + k[0] * sin(tan(y * k[2])), y + k[1] * sin(tan(x * k[2])));
+        }
+        case SEPARATION: {
+            let h = sqrt(p * p + vec2(k[0] * k[0], k[2] * k[2]));
+            let inside = vec2(k[1], k[3]);
+            return select(-(h + p * inside), h - p * inside, p > vec2(0.0));
+        }
+        case SPLIT: {
+            let nx = select(-x, x, cos(y * k[1] * PI) >= 0.0);
+            let ny = select(-y, y, cos(x * k[0] * PI) >= 0.0);
+            return vec2(nx, ny);
+        }
+        case SPLITS: {
+            let s = vec2(k[0], k[1]);
+            return select(p - s, p + s, p >= vec2(0.0));
+        }
+        case STRIPES: {
+            let rx = floor(x + 0.5);
+            let o = x - rx;
+            return vec2(o * (1.0 - k[0]) + rx, y + o * o * k[1]);
+        }
+        case WEDGE, WEDGE_SPH: {
+            let r = select(1.0 / (length(p) + FLAM3_EPS), length(p), v.kind == WEDGE);
+            let a = atan2(y, x) + k[3] * r;
+            let c = floor((k[2] * a + PI) / (2.0 * PI));
+            let comp = 1.0 - k[0] * k[2] / (2.0 * PI);
+            let b = a * comp + c * k[0];
+            return (r + k[1]) * vec2(cos(b), sin(b));
+        }
+        case WEDGE_JULIA: {
+            let power = select(k[2], 1.0, k[2] == 0.0);
+            let r = pow(dot(p, p), k[3] / power / 2.0);
+            let branch = floor(abs(power) * next_f32(rng));
+            let a = (atan2(y, x) + 2.0 * PI * branch) / power;
+            let c = floor((k[1] * a + PI) / (2.0 * PI));
+            let cf = 1.0 - k[0] * k[1] / (2.0 * PI);
+            let b = a * cf + c * k[0];
+            return r * vec2(cos(b), sin(b));
+        }
+        case EXP: {
+            return exp(x) * vec2(cos(y), sin(y));
+        }
+        case LOG: {
+            return vec2(0.5 * log(dot(p, p) + EPS), atan2(y, x));
+        }
+        case SIN: {
+            return vec2(sin(x) * cosh(y), cos(x) * sinh(y));
+        }
+        case COS: {
+            return vec2(cos(x) * cosh(y), -sin(x) * sinh(y));
+        }
+        case TAN: {
+            return vec2(sin(2.0 * x), sinh(2.0 * y)) / (cos(2.0 * x) + cosh(2.0 * y));
+        }
+        case SEC: {
+            let den = 2.0 / (cos(2.0 * x) + cosh(2.0 * y));
+            return den * vec2(cos(x) * cosh(y), sin(x) * sinh(y));
+        }
+        case CSC: {
+            let den = 2.0 / (cosh(2.0 * y) - cos(2.0 * x) + EPS);
+            return den * vec2(sin(x) * cosh(y), -cos(x) * sinh(y));
+        }
+        case COT: {
+            return vec2(sin(2.0 * x), -sinh(2.0 * y)) / (cosh(2.0 * y) - cos(2.0 * x) + EPS);
+        }
+        case SINH: {
+            return vec2(sinh(x) * cos(y), cosh(x) * sin(y));
+        }
+        case COSH: {
+            return vec2(cosh(x) * cos(y), sinh(x) * sin(y));
+        }
+        case TANH: {
+            return vec2(sinh(2.0 * x), sin(2.0 * y)) / (cos(2.0 * y) + cosh(2.0 * x));
+        }
+        case SECH: {
+            let den = 2.0 / (cos(2.0 * y) + cosh(2.0 * x));
+            return den * vec2(cos(y) * cosh(x), -sin(y) * sinh(x));
+        }
+        case CSCH: {
+            let den = 2.0 / (cosh(2.0 * x) - cos(2.0 * y) + EPS);
+            return den * vec2(sinh(x) * cos(y), -cosh(x) * sin(y));
+        }
+        case COTH: {
+            return vec2(sinh(2.0 * x), sin(2.0 * y)) / (cosh(2.0 * x) - cos(2.0 * y) + EPS);
+        }
+        case AUGER: {
+            let s = sin(k[0] * x);
+            let tt = sin(k[0] * y);
+            let dy = y + k[1] * (k[3] * s / 2.0 + abs(y) * s);
+            let dx = x + k[1] * (k[3] * tt / 2.0 + abs(x) * tt);
+            return vec2(x + k[2] * (dx - x), dy);
+        }
+        case MOBIUS: {
+            let u = vec2(k[0] * x - k[1] * y + k[2], k[0] * y + k[1] * x + k[3]);
+            let d = vec2(k[4] * x - k[5] * y + k[6], k[4] * y + k[5] * x + k[7]);
+            return vec2(u.x * d.x + u.y * d.y, u.y * d.x - u.x * d.y) / (dot(d, d) + EPS);
+        }
+        default: {
+            return p;
+        }
+    }
+}
+
+// Eine Koordinate von `modulus` (siehe variation.rs). `%` rechnet in WGSL
+// wie `fmod` in C: Rest mit dem Vorzeichen des Dividenden.
+fn modulus(t: f32, m: f32) -> f32 {
+    if m == 0.0 {
+        return 0.0;
+    }
+    if t > m {
+        return -m + (t + m) % (2.0 * m);
+    }
+    if t < -m {
+        return m - (m - t) % (2.0 * m);
+    }
+    return t;
+}
+
 // Potenz für julian/juliascope: ganzzahlig gerundet wie `f64::round` in
 // Rust (WGSLs `round` rundet x,5 zur geraden Zahl), 0 wird zu 1.
 fn whole_power(power: f32) -> f32 {
@@ -667,10 +869,20 @@ fn whole_power(power: f32) -> f32 {
 }
 
 fn apply_xform(t: XForm, p: vec2<f32>, rng: ptr<function, vec4<u32>>) -> vec2<f32> {
-    let q = vec2(
+    var q = vec2(
         t.pre_a * p.x + t.pre_b * p.y + t.pre_c,
         t.pre_d * p.x + t.pre_e * p.y + t.pre_f,
     );
+    // pre_blur verwackelt den Punkt, bevor die Variationen ihn sehen (wie
+    // `Transform::apply` auf der CPU).
+    for (var i = 0u; i < t.var_count; i++) {
+        let v = variations[t.var_start + i];
+        if v.kind == PRE_BLUR {
+            let g = v.weight * (next_f32(rng) + next_f32(rng) + next_f32(rng) + next_f32(rng) - 2.0);
+            let a = next_f32(rng) * 2.0 * PI;
+            q += g * vec2(cos(a), sin(a));
+        }
+    }
     var sum = vec2(0.0);
     for (var i = 0u; i < t.var_count; i++) {
         let v = variations[t.var_start + i];
