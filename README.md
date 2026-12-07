@@ -12,6 +12,8 @@ Geschrieben in **Rust**, gerendert auf der GPU über **wgpu**
 
 ![Beispiel: examples/spiral.flame](examples/spiral.png)
 
+Weitere Beispiele: [Nachbauten der Chaotica-Beispielbilder](examples/chaotica-nachbau/README.md).
+
 ## Aufbau
 
 | Crate | Inhalt | Ab Phase |
