@@ -1,18 +1,25 @@
 <flames>
 <!-- Nachbau-Basis für den Strudel aus Blasen mit türkisen Rändern (Chaotica-Beispielbild 3). Keine exakte Kopie: gleiche Bauart und Stimmung, zum Weiterarbeiten. -->
 <flame name="Blasenspirale" size="1600 1200" center="0 0" scale="1100" brightness="4" gamma="2.2" gamma_threshold="0.01" vibrancy="1" background="0.09 0.02 0.04" filter="0.5" estimator_radius="5" estimator_minimum="0" estimator_curve="0.4">
-  <!-- 1-3: Muster im Inneren einer Blase (Wirbel aus swirl + julia). opacity 0: nur Zwischenschritt -->
-  <xform weight="1" color="0.48" color_speed="0.5" opacity="0" swirl="0.6" julia="0.4" coefs="0.6 0.2 -0.2 0.6 0.3 0.1" chaos="1 1 1 0.3 0.15 0 0"/>
-  <xform weight="1" color="0.2" color_speed="0.5" opacity="0" linear="1" coefs="0.229363 0.714068 -0.714068 0.229363 0 0" chaos="1 1 1 0.3 0.15 0 0"/>
-  <xform weight="1" color="0.35" color_speed="0.5" opacity="0" spherical="0.3" linear="0.7" coefs="0.5 0 0 0.5 -0.6 0.3" chaos="1 1 1 0.3 0.15 0 0"/>
-  <!-- 4: eyefish legt das Muster in eine Kreisscheibe (Inneres der Blase, rot) -->
-  <xform weight="1" color="0.35" color_speed="0.3" opacity="0" eyefish="1" coefs="2 0 0 2 0 0" post="0.575 0 0 0.575 0 0" chaos="0 0 0 0 0 0.5 20"/>
-  <!-- 5: dasselbe 40-fach vergrößert: fast alle Punkte landen am Rand, der türkis leuchtet -->
-  <xform weight="1" color="0.9" color_speed="0.85" opacity="0" eyefish="1" coefs="40 0 0 40 0 0" post="0.575 0 0 0.575 0 0" chaos="0 0 0 0 0 0.5 20"/>
-  <!-- 6: Blase eine Zelle weiter = einen Ring weiter nach innen (Gewicht steuert die Helligkeit innen/außen) -->
-  <xform weight="1" color="0" color_speed="0" linear="1" coefs="1 0 0 1 2 0" chaos="1 1 1 0 0 0.5 20"/>
-  <!-- 7: schräg versetzt = eine Blase weiter im Kreis; die Schräge (2/8) macht daraus eine Spirale -->
-  <xform weight="1" color="0" color_speed="0" linear="1" coefs="1 0 0 1 0.25 2" chaos="1 1 1 0 0 0.5 20"/>
+  <!-- 1-5: Muster im Inneren einer Blase. opacity 0: nur Zwischenschritte, gezeichnet wird erst nach 6/7 -->
+  <!-- 1: Wirbelarme (swirl + julia) -->
+  <xform weight="1" color="0.48" color_speed="0.5" opacity="0" swirl="0.6" julia="0.4" coefs="0.6 0.2 -0.2 0.6 0.3 0.1" chaos="1 1 1 0.15 0.2 0.3 0.15 0 0"/>
+  <!-- 2: Drehung um 72 Grad mit Verkleinerung: fünfarmiges Windrad wie im Original -->
+  <xform weight="1" color="0.2" color_speed="0.3" opacity="0" linear="1" coefs="0.231763 0.713292 -0.713292 0.231763 0 0" chaos="1 1 1 0.15 0.2 0.3 0.15 0 0"/>
+  <!-- 3: leichte Kugelverzerrung, versetzt: füllt die Blase und biegt die Arme -->
+  <xform weight="1" color="0.35" color_speed="0.5" opacity="0" spherical="0.3" linear="0.7" coefs="0.5 0 0 0.5 -0.6 0.3" chaos="1 1 1 0.15 0.2 0.3 0.15 0 0"/>
+  <!-- 4: kleine Locke (swirl) am Ende der Arme, türkis -->
+  <xform weight="1" color="0.88" color_speed="0.8" opacity="0" swirl="1" coefs="0.5 0 -0 0.5 0 0" post="0.18 0 -0 0.18 0.55 0.1" chaos="1 1 1 0.15 0.2 0.3 0.15 0 0"/>
+  <!-- 5: waves: die feinen Wellenlinien -->
+  <xform weight="1" color="0.3" color_speed="0.3" opacity="0" waves="1" coefs="0.8 0 -0 0.8 0 0" chaos="1 1 1 0.15 0.2 0.3 0.15 0 0"/>
+  <!-- 6: eyefish legt das Muster in eine Scheibe; post streckt sie 1.2-fach zur Mitte hin (Ei-/Tropfenform). Farbe bleibt (color_speed 0) -->
+  <xform weight="1" color="0.35" color_speed="0" opacity="0" eyefish="1" coefs="2 0 0 2 0 0" post="0.72 0 0 0.6 0 0" chaos="0 0 0 0 0 0 0 0.5 20"/>
+  <!-- 7: dasselbe 40-fach vergrößert: fast alle Punkte landen am Rand, der türkis leuchtet -->
+  <xform weight="1" color="0.9" color_speed="0.85" opacity="0" eyefish="1" coefs="40 0 0 40 0 0" post="0.72 0 0 0.6 0 0" chaos="0 0 0 0 0 0 0 0.5 20"/>
+  <!-- 8: Blase eine Zelle weiter = einen Ring weiter nach innen (Gewicht steuert die Helligkeit innen/außen) -->
+  <xform weight="1" color="0" color_speed="0" linear="1" coefs="1 0 0 1 2 0" chaos="1 1 1 0.15 0.2 0 0 0.5 20"/>
+  <!-- 9: schräg versetzt = eine Blase weiter im Kreis; die Schräge (2/8) macht daraus eine Spirale -->
+  <xform weight="1" color="0" color_speed="0" linear="1" coefs="1 0 0 1 0.25 2" chaos="1 1 1 0.15 0.2 0 0 0.5 20"/>
   <!-- exponential wickelt das Blasengitter zur Spirale auf (Doyle-Spirale): 8 Blasen pro Umlauf, nach innen immer kleiner -->
   <finalxform color="0" color_speed="0" exponential="1" coefs="-0.392699 0 0 0.125 1 0"/>
   <color index="0" rgb="25 6 14"/>
