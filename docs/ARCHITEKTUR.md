@@ -89,6 +89,11 @@ Kurzfassung des Konzepts vom 4.12.2026.
   (`apply_variation`, `unweighted`, `unweighted_rest`). lavapipe, mit dem die
   Tests laufen, rechnet in einem `switch` mit mehr als etwa 75 Fällen die
   hinteren falsch; neue Variationen kommen deshalb in einen kleineren Block.
+- Unter Windows mit DirectX 12 übersetzt wgpu den Shader nach HLSL. Der
+  alte Compiler FXC braucht für den großen Shader viele Minuten (die
+  Windows-CI lief damit über zwei Stunden). `flame-gpu` schaltet darum das
+  wgpu-Feature `static-dxc` ein: Der schnelle DXC ist fest eingebaut, wgpu
+  nimmt ihn automatisch.
 - Die GPU schwingt jeden Thread beim ersten Start 100 statt 20 Schritte ein.
   Bei 64 Ki Threads macht ein Thread in kleinen Bildern nur wenige Dutzend
   Schritte; langsam einschwingende Szenen (z. B. `spiral`) bekamen sonst
