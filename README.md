@@ -32,6 +32,23 @@ Hintergrundinformation findet sich hier: https://flam3.com/flame_draves.pdf
 
 Voraussetzung ist eine aktuelle stabile Rust-Toolchain (`rustup`).
 
+**Windows:** Zusätzlich braucht es die Visual Studio Build Tools 2022
+(ab 17.11) mit der Arbeitslast „Desktopentwicklung mit C++“ **und** der
+Einzelkomponente „C++ ATL für aktuelle v143-Buildtools (x86 und x64)“.
+Der fest eingebaute Shader-Compiler DXC (wgpu-Feature `static-dxc`, siehe
+`crates/flame-gpu/Cargo.toml`) ist eine vorkompilierte Bibliothek, die
+`atls.lib` aus ATL verlangt; fehlt die Komponente, bricht der Linker mit
+„LNK1104: Datei "atls.lib" kann nicht geöffnet werden“ ab. Nachinstallieren
+geht im Visual Studio Installer (Ändern → Einzelne Komponenten → „ATL“
+suchen) oder in einer Konsole mit Administratorrechten:
+
+```powershell
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.ATL --includeRecommended"
+```
+
+Ist Visual Studio schon installiert, statt `winget` im Installer unter
+„Ändern“ nur die ATL-Komponente ergänzen und danach einfach neu bauen.
+
 ```sh
 cargo build --workspace
 cargo test --workspace
